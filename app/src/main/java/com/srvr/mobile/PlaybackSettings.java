@@ -7,7 +7,7 @@ final class PlaybackSettings {
     static final int MIN_SEQUENCE_MS = 100;
     static final int MAX_SEQUENCE_MS = 5000;
     static final String SEQUENCE_MS = "playback.sequenceMs";
-    private static final String MASTER_VOLUME = "playback.masterVolume";
+    static final String MASTER_VOLUME = "playback.masterVolume";
     private final SharedPreferences preferences;
 
     PlaybackSettings(SharedPreferences preferences) {

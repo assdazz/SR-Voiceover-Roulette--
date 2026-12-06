@@ -42,7 +42,9 @@ public final class VirtualMicForegroundService extends Service {
         }
 
         PendingIntent open = PendingIntent.getActivity(this, 0,
-                new Intent(this, VirtuMicActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                new Intent(this, MainActivity.class)
+                        .putExtra(MainActivity.EXTRA_TAB, MainActivity.TAB_MIC)
+                        .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP),
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
 
         PendingIntent stop = PendingIntent.getService(this, 1,

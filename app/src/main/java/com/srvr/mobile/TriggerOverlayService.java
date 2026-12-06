@@ -19,6 +19,7 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.RemoteException;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.util.Log;
 import android.view.Display;
@@ -38,6 +39,9 @@ import java.util.Map;
 import rikka.shizuku.Shizuku;
 
 public final class TriggerOverlayService extends Service {
+    static final String STATE_CHANGED = "com.srvr.mobile.TRIGGER_OVERLAY_STATE_CHANGED";
+    static final String ACTION_PIPELINE_TEST = "com.srvr.mobile.PIPELINE_TEST_TRIGGER";
+    static final int TEMP_TEST_POINT_NUMBER = 9999;
     private static final String TAG = "SRVR-TriggerOverlay";
     private static final long TOUCH_BIND_TIMEOUT_MS = 8000L;
     private static final String STOP = "com.srvr.mobile.STOP_TRIGGER_POINTS";
@@ -47,6 +51,12 @@ public final class TriggerOverlayService extends Service {
 
     private static TriggerOverlayService active;
     private static boolean editing;
+    private static volatile TriggerPoints.Point pipelineTestPoint;
+    private static volatile Runnable pipelineOnHit;
+    private static volatile Runnable pipelineOnAudioStarted;
+    private static volatile String lastKnownTouchInfo = "";
+    private static volatile String lastKnownTouchError = "";
+    private static volatile long totalReceivedTouchEvents;
 
     private record PointWindow(TriggerPointView view, WindowManager.LayoutParams layout,
             PointTouch touch, boolean passthrough) {}
@@ -88,14 +98,29 @@ public final class TriggerOverlayService extends Service {
 
     private Rect currentDisplayBounds = new Rect();
     private boolean passthroughActive;
+    private boolean passthroughFailed;
     private boolean touchBinding;
+    private int connectGeneration;
+    private DirectProcessTouchClient directTouchClient;
     private ITouchMonitorService touchService;
     private Shizuku.UserServiceArgs touchServiceArgs;
     private final Runnable touchBindTimeoutTask = this::handleTouchBindTimeout;
+    private final VirtualMicController.Listener shizukuChanged = () -> main.post(() -> {
+        if (active != this || library == null) return;
+        if (library.triggerPoints.passthroughEnabled()
+                && VirtualMicController.get(this).hasShizukuPermission()
+                && !passthroughActive && !touchBinding) {
+            passthroughFailed = false;
+            lastKnownTouchError = "";
+            refresh();
+        }
+    });
 
     private final SharedPreferences.OnSharedPreferenceChangeListener settingsChanged = (prefs, key) -> {
-        if (TriggerPoints.KEY.equals(key)
-                || TriggerPoints.KEY_PASSTHROUGH.equals(key)
+        if (TriggerPoints.KEY_PASSTHROUGH.equals(key)) {
+            passthroughFailed = false;
+            refresh();
+        } else if (TriggerPoints.KEY.equals(key)
                 || TriggerPoints.KEY_SHOW_MARKERS.equals(key)) {
             refresh();
         }
@@ -136,6 +161,8 @@ public final class TriggerOverlayService extends Service {
                 String res = touchService.start(touchCallback);
                 if (res != null && res.startsWith("OK:")) {
                     passthroughActive = true;
+                    lastKnownTouchInfo = res.substring(3);
+                    lastKnownTouchError = "";
                     Log.i(TAG, "Shizuku passthrough touch monitor started: " + res);
                     main.post(() -> {
                         updateNotification();
@@ -144,6 +171,8 @@ public final class TriggerOverlayService extends Service {
                 } else {
                     Log.w(TAG, "Shizuku touch monitor rejected: " + res);
                     passthroughActive = false;
+                    passthroughFailed = true;
+                    lastKnownTouchError = res == null ? "触控服务返回空结果" : res;
                     main.post(() -> {
                         Toast.makeText(TriggerOverlayService.this,
                                 "Shizuku 穿透监听启动失败，已回退普通模式：" + res, Toast.LENGTH_SHORT).show();
@@ -153,6 +182,8 @@ public final class TriggerOverlayService extends Service {
             } catch (RemoteException e) {
                 Log.w(TAG, "Shizuku touch monitor start failed", e);
                 passthroughActive = false;
+                passthroughFailed = true;
+                lastKnownTouchError = "远端触控服务调用异常：" + e.getMessage();
                 main.post(TriggerOverlayService.this::refresh);
             }
         }
@@ -179,6 +210,161 @@ public final class TriggerOverlayService extends Service {
         return active != null;
     }
 
+    static boolean isPassthroughActive() {
+        return active != null && active.passthroughActive;
+    }
+
+    static boolean isDirectPassthroughActive() {
+        return active != null && active.passthroughActive && active.directTouchClient != null;
+    }
+
+    static boolean isTouchConnecting() {
+        return active != null && active.touchBinding;
+    }
+
+    static boolean hasPassthroughFailed() {
+        return active != null && active.passthroughFailed;
+    }
+
+    static String getTouchMonitorInfo() {
+        return lastKnownTouchInfo;
+    }
+
+    static String getLastTouchError() {
+        return lastKnownTouchError;
+    }
+
+    static long getReceivedTouchCount() {
+        return totalReceivedTouchEvents;
+    }
+
+    static void setPipelineTestZone(TriggerPoints.Point point, Runnable onHit, Runnable onAudioStarted) {
+        pipelineTestPoint = point;
+        pipelineOnHit = onHit;
+        pipelineOnAudioStarted = onAudioStarted;
+        if (active != null) {
+            active.main.post(() -> {
+                if (active != null) {
+                    active.passthroughFailed = false;
+                    active.refresh();
+                }
+            });
+        }
+    }
+
+    static void clearPipelineTestZone() {
+        pipelineTestPoint = null;
+        pipelineOnHit = null;
+        pipelineOnAudioStarted = null;
+        if (active != null) {
+            active.main.post(() -> {
+                if (active != null) active.refresh();
+            });
+        }
+    }
+
+    static Rect getActiveZoneRect(int pointNumber) {
+        TriggerOverlayService svc = active;
+        if (svc == null) return null;
+        synchronized (svc.activeZones) {
+            for (ActiveZone z : svc.activeZones) {
+                if (z.point().number() == pointNumber) {
+                    return new Rect(z.rect());
+                }
+            }
+        }
+        return null;
+    }
+
+    static String simulateTapOnZone(int pointNumber) {
+        TriggerOverlayService svc = active;
+        if (svc == null) return "ERR:热区服务未运行";
+        Rect rect = getActiveZoneRect(pointNumber);
+        if (rect == null || rect.isEmpty()) return "ERR:未找到测试热区坐标";
+        int cx = rect.centerX();
+        int cy = rect.centerY();
+
+        if (svc.passthroughActive && svc.directTouchClient != null) {
+            if (svc.currentDisplayBounds.isEmpty()) return "ERR:屏幕尺寸尚未就绪";
+            float sx = Math.max(0f, Math.min(1f, cx / (float) svc.currentDisplayBounds.width()));
+            float sy = Math.max(0f, Math.min(1f, cy / (float) svc.currentDisplayBounds.height()));
+            Display display = svc.displays != null ? svc.displays.getDisplay(Display.DEFAULT_DISPLAY) : null;
+            int rotation = display != null ? display.getRotation() : Surface.ROTATION_0;
+            float rawX;
+            float rawY;
+            switch (rotation) {
+                case Surface.ROTATION_90 -> {
+                    rawX = 1f - sy;
+                    rawY = sx;
+                }
+                case Surface.ROTATION_180 -> {
+                    rawX = 1f - sx;
+                    rawY = 1f - sy;
+                }
+                case Surface.ROTATION_270 -> {
+                    rawX = sy;
+                    rawY = 1f - sx;
+                }
+                default -> {
+                    rawX = sx;
+                    rawY = sy;
+                }
+            }
+            boolean sent = svc.directTouchClient.sendSimulatedTap(rawX, rawY);
+            return sent ? "OK:Shizuku直连通道注入点击(" + cx + "," + cy + ")" : "ERR:无法写入Shizuku触控管道";
+        }
+
+        if (svc.passthroughActive && svc.touchService != null) {
+            if (svc.currentDisplayBounds.isEmpty()) return "ERR:屏幕尺寸尚未就绪";
+            float sx = Math.max(0f, Math.min(1f, cx / (float) svc.currentDisplayBounds.width()));
+            float sy = Math.max(0f, Math.min(1f, cy / (float) svc.currentDisplayBounds.height()));
+            Display display = svc.displays != null ? svc.displays.getDisplay(Display.DEFAULT_DISPLAY) : null;
+            int rotation = display != null ? display.getRotation() : Surface.ROTATION_0;
+            float rawX;
+            float rawY;
+            switch (rotation) {
+                case Surface.ROTATION_90 -> {
+                    rawX = 1f - sy;
+                    rawY = sx;
+                }
+                case Surface.ROTATION_180 -> {
+                    rawX = 1f - sx;
+                    rawY = 1f - sy;
+                }
+                case Surface.ROTATION_270 -> {
+                    rawX = sy;
+                    rawY = 1f - sx;
+                }
+                default -> {
+                    rawX = sx;
+                    rawY = sy;
+                }
+            }
+            svc.main.post(() -> svc.handleShizukuTouch(0, ITouchMonitorService.ACTION_DOWN, rawX, rawY));
+            svc.main.postDelayed(() -> svc.handleShizukuTouch(0, ITouchMonitorService.ACTION_UP, rawX, rawY), 50);
+            return "OK:Shizuku兼容通道注入点击(" + cx + "," + cy + ")";
+        }
+
+        svc.main.post(() -> {
+            PointWindow pw = svc.points.get(pointNumber);
+            if (pw == null) return;
+            TriggerPointView v = pw.view();
+            float localX = Math.max(1f, v.getWidth() / 2f);
+            float localY = Math.max(1f, v.getHeight() / 2f);
+            long downTime = SystemClock.uptimeMillis();
+            MotionEvent down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, localX, localY, 0);
+            v.dispatchTouchEvent(down);
+            down.recycle();
+            svc.main.postDelayed(() -> {
+                long upTime = SystemClock.uptimeMillis();
+                MotionEvent up = MotionEvent.obtain(downTime, upTime, MotionEvent.ACTION_UP, localX, localY, 0);
+                v.dispatchTouchEvent(up);
+                up.recycle();
+            }, 50);
+        });
+        return "OK:普通悬浮窗模拟点击(" + cx + "," + cy + ")";
+    }
+
     @Override public void onCreate() {
         super.onCreate();
         for (int i = 0; i < MAX_SLOTS; i++) slotStates[i] = new SlotState();
@@ -190,10 +376,17 @@ public final class TriggerOverlayService extends Service {
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent == null || STOP.equals(intent.getAction())) {
+            if (intent != null && STOP.equals(intent.getAction())) {
+                SoundLibrary.get(this).triggerPoints.setEnabled(false);
+            }
             stopSelf();
             return START_NOT_STICKY;
         }
         library = SoundLibrary.get(this);
+        boolean isPipelineTest = ACTION_PIPELINE_TEST.equals(intent.getAction());
+        if (!isPipelineTest) {
+            library.triggerPoints.setEnabled(true);
+        }
         boolean wantPassthrough = library.triggerPoints.passthroughEnabled()
                 && VirtualMicController.get(this).hasShizukuPermission();
         if (!wantPassthrough && !Settings.canDrawOverlays(this)) {
@@ -201,6 +394,8 @@ public final class TriggerOverlayService extends Service {
             return START_NOT_STICKY;
         }
         if (active == this) {
+            passthroughFailed = false;
+            lastKnownTouchError = "";
             refresh();
             return START_NOT_STICKY;
         }
@@ -215,7 +410,9 @@ public final class TriggerOverlayService extends Service {
             appOps = getSystemService(AppOpsManager.class);
             appOps.startWatchingMode(AppOpsManager.OPSTR_SYSTEM_ALERT_WINDOW, getPackageName(), permissionChanged);
             library.preferences.registerOnSharedPreferenceChangeListener(settingsChanged);
+            VirtualMicController.get(this).addListener(shizukuChanged);
             active = this;
+            announceState();
             refresh();
         } catch (SecurityException | IllegalStateException | WindowManager.BadTokenException error) {
             overlayFailed(error);
@@ -233,7 +430,9 @@ public final class TriggerOverlayService extends Service {
         PendingIntent close = PendingIntent.getService(this, 3,
                 new Intent(this, TriggerOverlayService.class).setAction(STOP), flags);
         String subtitle = passthroughActive
-                ? "Shizuku 零拦截穿透运行中（不阻挡游戏触摸）"
+                ? (directTouchClient != null
+                        ? "Shizuku 直连零拦截穿透运行中（不阻挡游戏触摸）"
+                        : "Shizuku 零拦截穿透运行中（不阻挡游戏触摸）")
                 : "普通悬浮触发区运行中";
         return new Notification.Builder(this, CHANNEL).setSmallIcon(R.drawable.ic_overlay)
                 .setContentTitle("SR 音效触发热区")
@@ -249,36 +448,116 @@ public final class TriggerOverlayService extends Service {
         if (active != this) return;
         NotificationManager manager = getSystemService(NotificationManager.class);
         if (manager != null) manager.notify(NOTIFICATION, notification());
+        announceState();
+    }
+
+    private void announceState() {
+        sendBroadcast(new Intent(STATE_CHANGED).setPackage(getPackageName()));
     }
 
     private void syncTouchMonitor(boolean shouldRun) {
         if (shouldRun) {
-            if (touchService != null || touchBinding) return;
+            if (directTouchClient != null || touchService != null || touchBinding || passthroughFailed) return;
             if (!VirtualMicController.get(this).hasShizukuPermission()) return;
             touchBinding = true;
-            try {
-                touchServiceArgs = buildTouchServiceArgs();
-                main.removeCallbacks(touchBindTimeoutTask);
-                main.postDelayed(touchBindTimeoutTask, TOUCH_BIND_TIMEOUT_MS);
-                Shizuku.bindUserService(touchServiceArgs, touchConnection);
-            } catch (Throwable t) {
-                main.removeCallbacks(touchBindTimeoutTask);
-                touchBinding = false;
-                passthroughActive = false;
-                Log.w(TAG, "Failed to bind ShizukuTouchMonitorService", t);
-            }
+            final int gen = ++connectGeneration;
+            Thread connectThread = new Thread(() -> connectDirectTouch(gen), "SRVR-TouchDirectConnect");
+            connectThread.setDaemon(true);
+            connectThread.start();
         } else {
+            passthroughFailed = false;
             unbindTouchMonitor();
+        }
+    }
+
+    private void connectDirectTouch(int gen) {
+        try {
+            DirectProcessTouchClient client = DirectProcessTouchClient.launch(
+                    getApplicationContext(),
+                    (slot, action, nx, ny) -> main.post(() -> handleShizukuTouch(slot, action, nx, ny)),
+                    reason -> main.post(() -> handleDirectTouchDisconnected(gen, reason)));
+            main.post(() -> {
+                if (active != TriggerOverlayService.this || gen != connectGeneration) {
+                    client.destroy();
+                    return;
+                }
+                directTouchClient = client;
+                touchBinding = false;
+                passthroughActive = true;
+                passthroughFailed = false;
+                lastKnownTouchInfo = client.startInfo();
+                lastKnownTouchError = "";
+                Log.i(TAG, "Shizuku direct passthrough touch monitor started: " + client.startInfo());
+                updateNotification();
+                refresh();
+            });
+        } catch (DirectProcessTouchClient.LaunchException e) {
+            main.post(() -> {
+                if (active != TriggerOverlayService.this || gen != connectGeneration) return;
+                if (e.deviceRejected) {
+                    touchBinding = false;
+                    passthroughActive = false;
+                    passthroughFailed = true;
+                    lastKnownTouchError = e.getMessage() == null ? "触控设备拒绝打开" : e.getMessage();
+                    Log.w(TAG, "Direct touch monitor rejected by device: " + e.getMessage());
+                    Toast.makeText(TriggerOverlayService.this,
+                            "Shizuku 穿透监听启动失败，已回退普通模式：" + e.getMessage(),
+                            Toast.LENGTH_LONG).show();
+                    updateNotification();
+                    refresh();
+                } else {
+                    lastKnownTouchError = e.getMessage() == null ? "直连通道失败" : e.getMessage();
+                    Log.w(TAG, "Direct touch channel failed (" + e.getMessage() + "), falling back to bindUserService");
+                    bindLegacyTouchService();
+                }
+            });
+        }
+    }
+
+    private void handleDirectTouchDisconnected(int gen, String reason) {
+        if (active != this || gen != connectGeneration) return;
+        Log.w(TAG, "Direct touch monitor disconnected: " + reason);
+        DirectProcessTouchClient c = directTouchClient;
+        directTouchClient = null;
+        if (c != null) c.destroy();
+        touchBinding = false;
+        passthroughActive = false;
+        passthroughFailed = true;
+        lastKnownTouchError = reason == null ? "Shizuku 直连触控监听断开" : reason;
+        resetAllSlots();
+        updateNotification();
+        refresh();
+    }
+
+    private void bindLegacyTouchService() {
+        if (active != this || !touchBinding) return;
+        try {
+            touchServiceArgs = buildTouchServiceArgs();
+            main.removeCallbacks(touchBindTimeoutTask);
+            main.postDelayed(touchBindTimeoutTask, TOUCH_BIND_TIMEOUT_MS);
+            Shizuku.bindUserService(touchServiceArgs, touchConnection);
+        } catch (Throwable t) {
+            main.removeCallbacks(touchBindTimeoutTask);
+            touchBinding = false;
+            passthroughActive = false;
+            passthroughFailed = true;
+            Log.w(TAG, "Failed to bind ShizukuTouchMonitorService", t);
+            updateNotification();
+            refresh();
         }
     }
 
     private void handleTouchBindTimeout() {
         if (!touchBinding) return;
         Log.w(TAG, "Timed out binding ShizukuTouchMonitorService after " + TOUCH_BIND_TIMEOUT_MS + " ms");
+        passthroughFailed = true;
+        if (lastKnownTouchError == null || lastKnownTouchError.isEmpty()) {
+            lastKnownTouchError = "连接 Shizuku 触控监听服务超时（" + (TOUCH_BIND_TIMEOUT_MS / 1000) + "s）";
+        }
         unbindTouchMonitor();
         if (active == this) {
             Toast.makeText(this,
-                    "Shizuku 穿透监听连接超时，已回退普通模式（建议检查 Shizuku 版本/权限监控设置）",
+                    "Shizuku 穿透监听连接超时，已回退普通模式（建议检查 Shizuku 服务状态）",
                     Toast.LENGTH_LONG).show();
             updateNotification();
             refresh();
@@ -286,10 +565,16 @@ public final class TriggerOverlayService extends Service {
     }
 
     private void unbindTouchMonitor() {
+        connectGeneration++;
         main.removeCallbacks(touchBindTimeoutTask);
         passthroughActive = false;
         touchBinding = false;
         resetAllSlots();
+        DirectProcessTouchClient direct = directTouchClient;
+        directTouchClient = null;
+        if (direct != null) {
+            direct.destroy();
+        }
         ITouchMonitorService svc = touchService;
         touchService = null;
         if (svc != null) {
@@ -329,9 +614,15 @@ public final class TriggerOverlayService extends Service {
         }
         List<TriggerPoints.Point> saved = library.triggerPoints.all();
         saved.removeIf(point -> library.playableById(point.soundId()) == null);
+        TriggerPoints.Point testPt = pipelineTestPoint;
+        if (testPt != null && library.playableById(testPt.soundId()) != null) {
+            saved.add(testPt);
+        }
         if (saved.isEmpty()) {
             clearWindows();
-            activeZones.clear();
+            synchronized (activeZones) {
+                activeZones.clear();
+            }
             unbindTouchMonitor();
             stopSelf();
             return;
@@ -343,28 +634,32 @@ public final class TriggerOverlayService extends Service {
 
         boolean usePassthrough = wantPassthrough && passthroughActive;
         boolean canDrawOverlay = Settings.canDrawOverlays(this);
-        boolean shouldShowWindows = canDrawOverlay && (!usePassthrough || library.triggerPoints.showMarkers());
+        boolean shouldShowWindows = canDrawOverlay && (!usePassthrough || library.triggerPoints.showMarkers() || testPt != null);
 
         Rect area = OverlayWindows.fullDisplayArea(windows);
         currentDisplayBounds = OverlayWindows.displayBounds(windows);
         if (area.isEmpty() || currentDisplayBounds.isEmpty()) {
             clearWindows();
-            activeZones.clear();
+            synchronized (activeZones) {
+                activeZones.clear();
+            }
             return;
         }
 
         int minPx = TriggerPointView.minSizePx(overlayContext);
-        activeZones.clear();
-        for (TriggerPoints.Point point : saved) {
-            Playable item = library.playableById(point.soundId());
-            if (item == null) continue;
-            int w = TriggerPoints.span(point.width(), area.width(), minPx);
-            int h = TriggerPoints.span(point.height(), area.height(), minPx);
-            int x = area.left + TriggerPoints.offset(point.x(), area.width(), w);
-            int y = area.top + TriggerPoints.offset(point.y(), area.height(), h);
-            SoundSettings.Trigger trig = item instanceof SoundSet set
-                    ? set.trigger() : point.settings().trigger;
-            activeZones.add(new ActiveZone(point, new Rect(x, y, x + w, y + h), item, trig));
+        synchronized (activeZones) {
+            activeZones.clear();
+            for (TriggerPoints.Point point : saved) {
+                Playable item = library.playableById(point.soundId());
+                if (item == null) continue;
+                int w = TriggerPoints.span(point.width(), area.width(), minPx);
+                int h = TriggerPoints.span(point.height(), area.height(), minPx);
+                int x = area.left + TriggerPoints.offset(point.x(), area.width(), w);
+                int y = area.top + TriggerPoints.offset(point.y(), area.height(), h);
+                SoundSettings.Trigger trig = item instanceof SoundSet set
+                        ? set.trigger() : point.settings().trigger;
+                activeZones.add(new ActiveZone(point, new Rect(x, y, x + w, y + h), item, trig));
+            }
         }
 
         if (!shouldShowWindows) {
@@ -427,6 +722,7 @@ public final class TriggerOverlayService extends Service {
     }
 
     private void handleShizukuTouch(int slot, int action, float rawNormX, float rawNormY) {
+        totalReceivedTouchEvents++;
         if (!passthroughActive || editing || slot < 0 || slot >= MAX_SLOTS) return;
         if (activeZones.isEmpty() || currentDisplayBounds.isEmpty()) return;
 
@@ -469,10 +765,15 @@ public final class TriggerOverlayService extends Service {
             state.inside = true;
             setZoneHighlight(state.zoneNumber, true);
 
+            boolean isTestZone = state.zoneNumber == TEMP_TEST_POINT_NUMBER;
+            if (isTestZone && pipelineOnHit != null) {
+                pipelineOnHit.run();
+            }
+            Runnable onAudioStarted = isTestZone ? pipelineOnAudioStarted : null;
             if (state.trigger == SoundSettings.Trigger.TAP) {
-                SoundPlayer.playPoint(this, state.point, state.item);
+                SoundPlayer.playPoint(this, state.point, state.item, onAudioStarted);
             } else if (state.trigger == SoundSettings.Trigger.HOLD) {
-                state.held = SoundPlayer.playPoint(this, state.point, state.item);
+                state.held = SoundPlayer.playPoint(this, state.point, state.item, onAudioStarted);
             }
         } else if (action == ITouchMonitorService.ACTION_MOVE) {
             if (state.zoneNumber < 0) return;
@@ -561,6 +862,7 @@ public final class TriggerOverlayService extends Service {
     @Override public void onDestroy() {
         if (active == this) active = null;
         main.removeCallbacksAndMessages(null);
+        VirtualMicController.get(this).removeListener(shizukuChanged);
         unbindTouchMonitor();
         if (library != null) library.preferences.unregisterOnSharedPreferenceChangeListener(settingsChanged);
         if (appOps != null) appOps.stopWatchingMode(permissionChanged);
@@ -568,6 +870,7 @@ public final class TriggerOverlayService extends Service {
         clearWindows();
         activeZones.clear();
         stopForeground(STOP_FOREGROUND_REMOVE);
+        announceState();
         super.onDestroy();
     }
 
@@ -585,20 +888,33 @@ public final class TriggerOverlayService extends Service {
             this.view = view;
             this.number = number;
             view.setOnClickListener(button -> {
-                TriggerPoints.Point point = library.triggerPoints.find(number);
+                TriggerPoints.Point point = resolvePoint(number);
                 if (point == null) return;
                 Playable sound = library.playableById(point.soundId());
-                if (sound != null) SoundPlayer.playPoint(TriggerOverlayService.this, point, sound);
-                else Toast.makeText(TriggerOverlayService.this, "请在触发热区设置中选择音效",
-                        Toast.LENGTH_SHORT).show();
+                if (sound != null) {
+                    boolean isTestZone = number == TEMP_TEST_POINT_NUMBER;
+                    if (isTestZone && pipelineOnHit != null) pipelineOnHit.run();
+                    SoundPlayer.playPoint(TriggerOverlayService.this, point, sound,
+                            isTestZone ? pipelineOnAudioStarted : null);
+                } else {
+                    Toast.makeText(TriggerOverlayService.this, "请在触发热区设置中选择音效",
+                            Toast.LENGTH_SHORT).show();
+                }
             });
             view.setOnTouchListener(this);
+        }
+
+        private TriggerPoints.Point resolvePoint(int num) {
+            if (num == TEMP_TEST_POINT_NUMBER && pipelineTestPoint != null) {
+                return pipelineTestPoint;
+            }
+            return library.triggerPoints.find(num);
         }
 
         @Override public boolean onTouch(View child, MotionEvent event) {
             switch (event.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN -> {
-                    pressed = library.triggerPoints.find(number);
+                    pressed = resolvePoint(number);
                     item = pressed == null ? null : library.playableById(pressed.soundId());
                     trigger = item instanceof SoundSet set ? set.trigger()
                             : pressed == null ? null : pressed.settings().trigger;
@@ -641,7 +957,10 @@ public final class TriggerOverlayService extends Service {
         private void playPressed() {
             if (pressed == null || item == null) return;
             fired = true;
-            SoundPlayer.Playback playback = SoundPlayer.playPoint(TriggerOverlayService.this, pressed, item);
+            boolean isTestZone = number == TEMP_TEST_POINT_NUMBER;
+            if (isTestZone && pipelineOnHit != null) pipelineOnHit.run();
+            SoundPlayer.Playback playback = SoundPlayer.playPoint(TriggerOverlayService.this, pressed, item,
+                    isTestZone ? pipelineOnAudioStarted : null);
             if (trigger == SoundSettings.Trigger.HOLD) held = playback;
         }
 

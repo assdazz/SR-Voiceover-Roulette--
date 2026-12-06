@@ -9,6 +9,11 @@ import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -20,6 +25,7 @@ import android.view.ViewConfiguration;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
+import android.view.animation.DecelerateInterpolator;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.FrameLayout;
@@ -56,17 +62,24 @@ public final class TriggerPointActivity extends Activity {
     private ImageView backgroundImage;
     private Bitmap backgroundBitmap;
     private FrameLayout stage;
+    private AssistDragView assistDragView;
+    private Button backButton;
+    private LinearLayout panelDock;
     private LinearLayout panel;
+    private EdgeTriangleTab edgeToggleTab;
     private LinearLayout pointOptions;
+    private Button toggleOverlayBtn;
     private Button permission;
     private Button pickBackgroundBtn;
     private Button clearBackgroundBtn;
     private CheckBox passthroughBox;
     private CheckBox showMarkersBox;
+    private CheckBox assistDragBox;
     private TextView shizukuHint;
     private int selected = NO_SELECTION;
-    private float panelX = 1f;
-    private float panelY;
+    private float panelCenterX = 0.5f;
+    private boolean panelCollapsed;
+    private boolean animatingPanel;
     private boolean askedForOverlay;
     private boolean requestedOverlay;
     private boolean updatingChecks;
@@ -77,8 +90,8 @@ public final class TriggerPointActivity extends Activity {
         setVolumeControlStream(android.media.AudioManager.STREAM_MUSIC);
         if (state != null) {
             selected = state.getInt("selected", NO_SELECTION);
-            panelX = state.getFloat("panelX", 1f);
-            panelY = state.getFloat("panelY");
+            panelCenterX = state.getFloat("panelCenterX", 0.5f);
+            panelCollapsed = state.getBoolean("panelCollapsed", false);
             askedForOverlay = state.getBoolean("askedForOverlay");
             requestedOverlay = state.getBoolean("requestedOverlay");
         }
@@ -88,8 +101,8 @@ public final class TriggerPointActivity extends Activity {
 
     @Override protected void onSaveInstanceState(Bundle state) {
         state.putInt("selected", selected);
-        state.putFloat("panelX", panelX);
-        state.putFloat("panelY", panelY);
+        state.putFloat("panelCenterX", panelCenterX);
+        state.putBoolean("panelCollapsed", panelCollapsed);
         state.putBoolean("askedForOverlay", askedForOverlay);
         state.putBoolean("requestedOverlay", requestedOverlay);
         super.onSaveInstanceState(state);
@@ -176,44 +189,97 @@ public final class TriggerPointActivity extends Activity {
             });
         }
         for (TriggerPoints.Point point : library.triggerPoints.all()) addPointView(point);
+        stage.setOnClickListener(view -> {
+            if (selected != NO_SELECTION) {
+                selected = NO_SELECTION;
+                renderSelection();
+            }
+        });
 
-        Button back = Ui.button(this, "返回", false);
-        back.setElevation(dp(6));
-        back.setOnClickListener(view -> finish());
+        assistDragView = new AssistDragView(this);
+        stage.addView(assistDragView, new FrameLayout.LayoutParams(Ui.MATCH, Ui.MATCH));
+
+        backButton = compactButton("返回", false);
+        backButton.setPadding(dp(14), dp(4), dp(14), dp(4));
+        backButton.setElevation(dp(6));
+        backButton.setOnClickListener(view -> finish());
         FrameLayout.LayoutParams backLayout = new FrameLayout.LayoutParams(Ui.WRAP, Ui.WRAP, Gravity.TOP | Gravity.LEFT);
         backLayout.setMargins(dp(10), dp(10), 0, 0);
-        stage.addView(back, backLayout);
+        stage.addView(backButton, backLayout);
 
-        panel = Ui.card(this);
-        panel.setElevation(dp(8));
-        TextView handle = Ui.text(this, "按住拖动面板 · 拖热区右下角可缩放范围", 12, Ui.SECONDARY, false);
-        handle.setGravity(Gravity.CENTER_VERTICAL);
-        handle.setMinHeight(dp(34));
-        movePanelWith(handle, panel);
-        Ui.below(panel, handle, 0);
+        panelDock = Ui.column(this);
+        panelDock.setGravity(Gravity.CENTER_HORIZONTAL);
+        panelDock.setElevation(dp(8));
 
-        Button create = Ui.button(this, "框选一个新的触发热区", true);
+        panel = new LinearLayout(this) {
+            @Override protected void onMeasure(int widthSpec, int heightSpec) {
+                int sh = stage.getHeight();
+                if (sh > 0) {
+                    int maxH = Math.max(dp(160), sh - dp(44));
+                    int mode = MeasureSpec.getMode(heightSpec);
+                    int size = MeasureSpec.getSize(heightSpec);
+                    if (mode == MeasureSpec.UNSPECIFIED || size > maxH) {
+                        heightSpec = MeasureSpec.makeMeasureSpec(maxH, MeasureSpec.AT_MOST);
+                    }
+                }
+                super.onMeasure(widthSpec, heightSpec);
+            }
+        };
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setPadding(dp(10), 0, dp(10), dp(8));
+        panel.setBackground(topDockedPanelDrawable());
+
+        LinearLayout headerBar = Ui.row(this);
+        headerBar.setGravity(Gravity.CENTER);
+        headerBar.setMinimumHeight(dp(42));
+        headerBar.setPadding(dp(6), dp(8), dp(6), dp(10));
+        TextView leftArrow = Ui.text(this, "←", 13, Ui.ACCENT, true);
+        TextView handleText = Ui.text(this, "  按住左右拖动面板  ", 12, Ui.SECONDARY, false);
+        TextView rightArrow = Ui.text(this, "→", 13, Ui.ACCENT, true);
+        headerBar.addView(leftArrow, new LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP));
+        headerBar.addView(handleText, new LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP));
+        headerBar.addView(rightArrow, new LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP));
+        movePanelHorizontallyWith(headerBar);
+        Ui.below(panel, headerBar, 0);
+
+        View headerDivider = new View(this);
+        headerDivider.setBackgroundColor(0x22ffffff);
+        Ui.below(panel, headerDivider, 0);
+        headerDivider.getLayoutParams().height = Math.max(1, dp(1));
+
+        Button create = compactButton("框选一个新的触发热区", true);
         create.setOnClickListener(view -> createPoint());
-        Ui.below(panel, create, 4);
+        Ui.below(panel, create, 6);
+
+        toggleOverlayBtn = compactButton("", false);
+        toggleOverlayBtn.setOnClickListener(view -> toggleTriggerOverlay());
+        Ui.below(panel, toggleOverlayBtn, 4);
 
         LinearLayout bgRow = Ui.row(this);
-        pickBackgroundBtn = Ui.button(this, "放置对齐截图", false);
-        pickBackgroundBtn.setTextSize(12);
+        pickBackgroundBtn = compactButton("放置对齐截图", false);
         pickBackgroundBtn.setOnClickListener(view -> openBackgroundPicker());
         Ui.weighted(bgRow, pickBackgroundBtn, 0);
-        clearBackgroundBtn = Ui.button(this, "清除", false);
-        clearBackgroundBtn.setTextSize(12);
+        clearBackgroundBtn = compactButton("清除", false);
+        clearBackgroundBtn.setPadding(dp(12), dp(4), dp(12), dp(4));
         clearBackgroundBtn.setOnClickListener(view -> clearBackground());
         LinearLayout.LayoutParams clearLp = new LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP);
         clearLp.setMarginStart(dp(6));
         bgRow.addView(clearBackgroundBtn, clearLp);
+        Button pipelineTestBtn = compactButton("链路测试", false);
+        pipelineTestBtn.setTextColor(Ui.ACCENT);
+        pipelineTestBtn.setPadding(dp(10), dp(4), dp(10), dp(4));
+        pipelineTestBtn.setOnClickListener(view -> TriggerPipelineTester.start(this, true));
+        LinearLayout.LayoutParams testLp = new LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP);
+        testLp.setMarginStart(dp(6));
+        bgRow.addView(pipelineTestBtn, testLp);
         Ui.below(panel, bgRow, 4);
 
-        permission = Ui.button(this, "允许跨应用显示边框", false);
+        permission = compactButton("允许跨应用显示边框", false);
         permission.setOnClickListener(view -> requestPermission());
         Ui.below(panel, permission, 4);
 
         ScrollView optionsScroll = new ScrollView(this);
+        optionsScroll.setVerticalScrollBarEnabled(false);
         LinearLayout scrollInner = Ui.column(this);
 
         passthroughBox = makeCheckBox("Shizuku 零拦截穿透（不挡游戏触摸）");
@@ -236,6 +302,14 @@ public final class TriggerPointActivity extends Activity {
         });
         Ui.below(scrollInner, showMarkersBox, 0);
 
+        assistDragBox = makeCheckBox("辅助拖动球（选中热区时出现）");
+        assistDragBox.setOnCheckedChangeListener((btn, checked) -> {
+            if (updatingChecks) return;
+            library.triggerPoints.setAssistDragEnabled(checked);
+            syncAssistDrag();
+        });
+        Ui.below(scrollInner, assistDragBox, 0);
+
         shizukuHint = Ui.text(this, "", 11, Ui.SECONDARY, false);
         Ui.below(scrollInner, shizukuHint, 2);
 
@@ -243,10 +317,25 @@ public final class TriggerPointActivity extends Activity {
         Ui.below(scrollInner, pointOptions, 6);
 
         optionsScroll.addView(scrollInner, new ScrollView.LayoutParams(Ui.MATCH, Ui.WRAP));
-        Ui.below(panel, optionsScroll, 4);
+        LinearLayout.LayoutParams scrollLp = new LinearLayout.LayoutParams(Ui.MATCH, Ui.WRAP, 1f);
+        scrollLp.topMargin = dp(4);
+        panel.addView(optionsScroll, scrollLp);
 
-        stage.addView(panel, anchored(dp(268), Ui.WRAP));
-        panel.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) ->
+        panelDock.addView(panel, new LinearLayout.LayoutParams(dp(276), Ui.WRAP));
+
+        edgeToggleTab = new EdgeTriangleTab(this);
+        edgeToggleTab.setCollapsed(panelCollapsed);
+        attachEdgeTabGesture(edgeToggleTab);
+        LinearLayout.LayoutParams tabLp = new LinearLayout.LayoutParams(dp(84), dp(30));
+        tabLp.topMargin = -Math.max(1, dp(1));
+        panelDock.addView(edgeToggleTab, tabLp);
+
+        if (panelCollapsed) {
+            panel.setVisibility(View.GONE);
+        }
+
+        stage.addView(panelDock, anchored(Ui.WRAP, Ui.WRAP));
+        panelDock.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) ->
                 positionPanel());
         stage.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) ->
                 positionStage());
@@ -379,11 +468,44 @@ public final class TriggerPointActivity extends Activity {
     private CheckBox makeCheckBox(String label) {
         CheckBox box = new CheckBox(this);
         box.setText(label);
-        box.setTextSize(12);
+        box.setTextSize(11.5f);
         box.setTextColor(Ui.TEXT);
         box.setButtonTintList(ColorStateList.valueOf(Ui.ACCENT));
-        box.setMinHeight(dp(34));
+        box.setMinHeight(dp(28));
+        box.setMinimumHeight(dp(28));
         return box;
+    }
+
+    private Button compactButton(String label, boolean accent) {
+        Button btn = new Button(this);
+        btn.setText(label);
+        btn.setAllCaps(false);
+        btn.setTextSize(11.5f);
+        btn.setTextColor(accent ? 0xff0d1117 : Ui.TEXT);
+        btn.setGravity(Gravity.CENTER);
+        btn.setSingleLine(true);
+        btn.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        btn.setMinHeight(dp(30));
+        btn.setMinimumHeight(dp(30));
+        btn.setMinWidth(0);
+        btn.setMinimumWidth(0);
+        btn.setPadding(dp(8), dp(4), dp(8), dp(4));
+        btn.setStateListAnimator(null);
+        btn.setBackground(new RippleDrawable(
+                ColorStateList.valueOf(accent ? 0x330d1117 : 0x288de4a8),
+                Ui.shape(this, accent ? Ui.ACCENT : Ui.CONTROL, 8, accent ? 0 : Ui.LINE),
+                null));
+        return btn;
+    }
+
+    private Button compactDangerButton(String label) {
+        Button btn = compactButton(label, false);
+        btn.setTextColor(0xffff6b6b);
+        btn.setBackground(new RippleDrawable(
+                ColorStateList.valueOf(0x33ff6b6b),
+                Ui.shape(this, 0xff2e1818, 8, 0xff8f3333),
+                null));
+        return btn;
     }
 
     private void createPoint() {
@@ -401,7 +523,12 @@ public final class TriggerPointActivity extends Activity {
         view.setOnClickListener(button -> select(number));
         attachZoneGesture(view, number);
         pointViews.put(number, view);
-        stage.addView(view, anchored(dp(90), dp(90)));
+        int insertIndex = assistDragView == null ? -1 : stage.indexOfChild(assistDragView);
+        if (insertIndex >= 0) {
+            stage.addView(view, insertIndex, anchored(dp(90), dp(90)));
+        } else {
+            stage.addView(view, anchored(dp(90), dp(90)));
+        }
     }
 
     private void select(int number) {
@@ -417,6 +544,9 @@ public final class TriggerPointActivity extends Activity {
         showMarkersBox.setChecked(library.triggerPoints.showMarkers());
         showMarkersBox.setEnabled(passthrough);
         showMarkersBox.setAlpha(passthrough ? 1f : 0.46f);
+        if (assistDragBox != null) {
+            assistDragBox.setChecked(library.triggerPoints.assistDragEnabled());
+        }
         updatingChecks = false;
 
         VirtualMicController vmic = VirtualMicController.get(this);
@@ -446,24 +576,34 @@ public final class TriggerPointActivity extends Activity {
             view.setShowResizeHandle(pt != null && !pt.locked());
         }
         updatePermissionButton();
+        syncAssistDrag();
         pointOptions.removeAllViews();
         TriggerPoints.Point point = library.triggerPoints.find(selected);
         if (point == null) return;
-        Ui.below(pointOptions, Ui.text(this, "热区 " + selected, 14, Ui.TEXT, true), 0);
-        Button lock = Ui.button(this, point.locked() ? "解锁热区（允许拖动/缩放）" : "固定热区位置与大小", false);
-        lock.setTextSize(12);
+        Ui.below(pointOptions, Ui.text(this, "热区 " + selected, 13, Ui.TEXT, true), 0);
+
+        Playable sound = library.playableById(point.soundId());
+
+        LinearLayout lockBindRow = Ui.row(this);
+        Button lock = compactButton(point.locked() ? "解锁热区位置" : "固定热区位置", false);
+        if (point.locked()) {
+            lock.setTextColor(Ui.ACCENT);
+            lock.setBackground(new RippleDrawable(
+                    ColorStateList.valueOf(0x288de4a8),
+                    Ui.shape(this, 0xff1b2b22, 8, 0xff3b6e50),
+                    null));
+        }
         lock.setOnClickListener(view -> {
             library.triggerPoints.update(point.number(), value -> value.lock(!value.locked()));
             renderSelection();
         });
-        Ui.below(pointOptions, lock, 4);
-        Playable sound = library.playableById(point.soundId());
-        Button bind = Ui.menuButton(this, sound == null ? "选择音效" : sound.title());
-        bind.setMaxLines(2);
-        bind.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        Ui.weighted(lockBindRow, lock, 0);
+
+        Button bind = compactButton(sound == null ? "选择音效 ▾" : sound.title() + " ▾", false);
         bind.setContentDescription(sound == null ? "选择音效" : "切换音效，当前 " + sound.title());
         bind.setOnClickListener(view -> chooseSound(point));
-        Ui.below(pointOptions, bind, 4);
+        Ui.weighted(lockBindRow, bind, 6);
+        Ui.below(pointOptions, lockBindRow, 4);
 
         if (!point.locked()) {
             int wPct = Math.round(point.width() * 100);
@@ -480,13 +620,17 @@ public final class TriggerPointActivity extends Activity {
             });
         }
 
-        Button effects = Ui.button(this, "调整音效参数", false);
+        LinearLayout actionRow = Ui.row(this);
+        Button effects = compactButton("调整音效参数", false);
         effects.setEnabled(sound != null);
+        effects.setAlpha(sound != null ? 1f : 0.45f);
         effects.setOnClickListener(view -> editEffects(point, sound));
-        Ui.below(pointOptions, effects, 4);
-        Button delete = Ui.button(this, "删除热区", false);
+        Ui.weighted(actionRow, effects, 0);
+
+        Button delete = compactDangerButton("删除热区");
         delete.setOnClickListener(view -> confirmDelete(point.number()));
-        Ui.below(pointOptions, delete, 4);
+        Ui.weighted(actionRow, delete, 6);
+        Ui.below(pointOptions, actionRow, 4);
     }
 
     private void chooseSound(TriggerPoints.Point point) {
@@ -545,25 +689,95 @@ public final class TriggerPointActivity extends Activity {
                 }).setNegativeButton("取消", null).show();
     }
 
+    private GradientDrawable topDockedPanelDrawable() {
+        GradientDrawable drawable = new GradientDrawable();
+        drawable.setColor(0xf01b1b1b);
+        float r = dp(12);
+        drawable.setCornerRadii(new float[] {0f, 0f, 0f, 0f, r, r, r, r});
+        drawable.setStroke(Math.max(1, dp(1)), Ui.LINE);
+        return drawable;
+    }
+
+    private void setPanelCollapsed(boolean collapsed, boolean animate) {
+        if (panelCollapsed == collapsed && !animatingPanel) return;
+        panelDock.animate().cancel();
+        panelCollapsed = collapsed;
+        edgeToggleTab.setCollapsed(collapsed);
+        if (!animate || stage.getHeight() <= 0) {
+            animatingPanel = false;
+            panel.setVisibility(collapsed ? View.GONE : View.VISIBLE);
+            panelDock.setTranslationY(0f);
+            positionPanel();
+            return;
+        }
+        if (collapsed) {
+            int bodyHeight = panel.getHeight();
+            if (bodyHeight <= 0) {
+                animatingPanel = false;
+                panel.setVisibility(View.GONE);
+                panelDock.setTranslationY(0f);
+                positionPanel();
+                return;
+            }
+            animatingPanel = true;
+            panelDock.animate()
+                    .translationY(-bodyHeight)
+                    .setDuration(190)
+                    .setInterpolator(new DecelerateInterpolator())
+                    .withEndAction(() -> {
+                        animatingPanel = false;
+                        panel.setVisibility(View.GONE);
+                        panelDock.setTranslationY(0f);
+                        panelDock.post(this::positionPanel);
+                    })
+                    .start();
+        } else {
+            animatingPanel = true;
+            panel.setVisibility(View.VISIBLE);
+            panelDock.post(() -> {
+                positionPanel();
+                int bodyHeight = panel.getHeight();
+                if (bodyHeight <= 0) {
+                    animatingPanel = false;
+                    panelDock.setTranslationY(0f);
+                    return;
+                }
+                panelDock.setTranslationY(-bodyHeight);
+                panelDock.animate()
+                        .translationY(0f)
+                        .setDuration(210)
+                        .setInterpolator(new DecelerateInterpolator())
+                        .withEndAction(() -> {
+                            animatingPanel = false;
+                            panelDock.setTranslationY(0f);
+                            positionPanel();
+                        })
+                        .start();
+            });
+        }
+    }
+
     private void positionStage() {
         for (TriggerPoints.Point point : library.triggerPoints.all()) positionPoint(point, pointViews.get(point.number()));
-        FrameLayout.LayoutParams layout = (FrameLayout.LayoutParams) panel.getLayoutParams();
-        int width = Math.min(dp(268), stage.getWidth());
+        LinearLayout.LayoutParams layout = (LinearLayout.LayoutParams) panel.getLayoutParams();
+        int width = Math.min(dp(276), Math.max(dp(200), stage.getWidth() - dp(16)));
         if (width > 0 && layout.width != width) {
             layout.width = width;
             panel.setLayoutParams(layout);
         }
-        int maxPanelHeight = Math.max(dp(180), stage.getHeight() - dp(16));
-        if (stage.getHeight() > 0 && panel.getHeight() > maxPanelHeight) {
-            layout.height = maxPanelHeight;
-            panel.setLayoutParams(layout);
-        }
         positionPanel();
+        syncAssistDrag();
     }
 
     private void positionPanel() {
-        panel.setTranslationX(TriggerPoints.offset(panelX, stage.getWidth(), panel.getWidth()));
-        panel.setTranslationY(TriggerPoints.offset(panelY, stage.getHeight(), panel.getHeight()));
+        int sw = stage.getWidth();
+        int pw = panelDock.getWidth();
+        if (sw <= 0 || pw <= 0) return;
+        float desiredX = panelCenterX * sw - pw / 2f;
+        panelDock.setTranslationX(confine(desiredX, Math.max(0, sw - pw)));
+        if (!animatingPanel) {
+            panelDock.setTranslationY(0f);
+        }
     }
 
     private void positionPoint(TriggerPoints.Point point, TriggerPointView view) {
@@ -579,6 +793,15 @@ public final class TriggerPointActivity extends Activity {
         }
         view.setTranslationX(TriggerPoints.offset(point.x(), stage.getWidth(), w));
         view.setTranslationY(TriggerPoints.offset(point.y(), stage.getHeight(), h));
+        if (point.number() == selected) {
+            view.post(this::syncAssistDrag);
+        }
+    }
+
+    private void syncAssistDrag() {
+        if (assistDragView != null) {
+            assistDragView.sync();
+        }
     }
 
     private void saveGeometry(int number, View view) {
@@ -636,9 +859,11 @@ public final class TriggerPointActivity extends Activity {
                                 lp.width = newW;
                                 lp.height = newH;
                                 view.setLayoutParams(lp);
+                                view.post(TriggerPointActivity.this::syncAssistDrag);
                             } else {
                                 view.setTranslationX(confine(originX + dx, stage.getWidth() - view.getWidth()));
                                 view.setTranslationY(confine(originY + dy, stage.getHeight() - view.getHeight()));
+                                syncAssistDrag();
                             }
                         }
                         return true;
@@ -647,13 +872,17 @@ public final class TriggerPointActivity extends Activity {
                         if (moved) {
                             saveGeometry(number, view);
                             if (resizing) renderSelection();
+                            else syncAssistDrag();
                         } else {
                             v.performClick();
                         }
                         return true;
                     }
                     case MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> {
-                        if (moved) saveGeometry(number, view);
+                        if (moved) {
+                            saveGeometry(number, view);
+                            syncAssistDrag();
+                        }
                         moved = false;
                         draggable = false;
                         resizing = false;
@@ -667,39 +896,36 @@ public final class TriggerPointActivity extends Activity {
         });
     }
 
-    private void movePanelWith(View handle, View target) {
+    private void movePanelHorizontallyWith(View handle) {
         handle.setOnTouchListener(new View.OnTouchListener() {
             private final int slop = ViewConfiguration.get(TriggerPointActivity.this).getScaledTouchSlop();
             private float startX;
-            private float startY;
             private float originX;
-            private float originY;
             private boolean moved;
 
             @Override public boolean onTouch(View view, MotionEvent event) {
+                if (panelCollapsed || animatingPanel) return false;
                 switch (event.getActionMasked()) {
                     case MotionEvent.ACTION_DOWN -> {
                         startX = event.getRawX();
-                        startY = event.getRawY();
-                        originX = target.getTranslationX();
-                        originY = target.getTranslationY();
+                        originX = panelDock.getTranslationX();
                         moved = false;
                         return true;
                     }
                     case MotionEvent.ACTION_MOVE -> {
                         float dx = event.getRawX() - startX;
-                        float dy = event.getRawY() - startY;
-                        if (moved || Math.hypot(dx, dy) > slop) {
+                        if (moved || Math.abs(dx) > slop) {
                             moved = true;
-                            target.setTranslationX(confine(originX + dx, stage.getWidth() - target.getWidth()));
-                            target.setTranslationY(confine(originY + dy, stage.getHeight() - target.getHeight()));
+                            int maxX = Math.max(0, stage.getWidth() - panelDock.getWidth());
+                            panelDock.setTranslationX(confine(originX + dx, maxX));
+                            panelDock.setTranslationY(0f);
                         }
                         return true;
                     }
                     case MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                        if (moved) {
-                            panelX = TriggerPoints.fraction(panel.getTranslationX(), stage.getWidth(), panel.getWidth(), panelX);
-                            panelY = TriggerPoints.fraction(panel.getTranslationY(), stage.getHeight(), panel.getHeight(), panelY);
+                        if (moved && stage.getWidth() > 0) {
+                            float center = panelDock.getTranslationX() + panelDock.getWidth() / 2f;
+                            panelCenterX = Math.max(0f, Math.min(1f, center / stage.getWidth()));
                         }
                         return true;
                     }
@@ -709,6 +935,342 @@ public final class TriggerPointActivity extends Activity {
                 }
             }
         });
+    }
+
+    private void attachEdgeTabGesture(EdgeTriangleTab tab) {
+        tab.setOnTouchListener(new View.OnTouchListener() {
+            private final int slop = ViewConfiguration.get(TriggerPointActivity.this).getScaledTouchSlop();
+            private float startX;
+            private float originX;
+            private boolean moved;
+
+            @Override public boolean onTouch(View view, MotionEvent event) {
+                if (animatingPanel) return true;
+                switch (event.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN -> {
+                        startX = event.getRawX();
+                        originX = panelDock.getTranslationX();
+                        moved = false;
+                        return true;
+                    }
+                    case MotionEvent.ACTION_MOVE -> {
+                        if (!panelCollapsed) {
+                            float dx = event.getRawX() - startX;
+                            if (moved || Math.abs(dx) > slop) {
+                                moved = true;
+                                int maxX = Math.max(0, stage.getWidth() - panelDock.getWidth());
+                                panelDock.setTranslationX(confine(originX + dx, maxX));
+                                panelDock.setTranslationY(0f);
+                            }
+                        }
+                        return true;
+                    }
+                    case MotionEvent.ACTION_UP -> {
+                        if (moved && stage.getWidth() > 0) {
+                            float center = panelDock.getTranslationX() + panelDock.getWidth() / 2f;
+                            panelCenterX = Math.max(0f, Math.min(1f, center / stage.getWidth()));
+                        } else {
+                            view.performClick();
+                            setPanelCollapsed(!panelCollapsed, true);
+                        }
+                        moved = false;
+                        return true;
+                    }
+                    case MotionEvent.ACTION_CANCEL -> {
+                        if (moved && stage.getWidth() > 0) {
+                            float center = panelDock.getTranslationX() + panelDock.getWidth() / 2f;
+                            panelCenterX = Math.max(0f, Math.min(1f, center / stage.getWidth()));
+                        }
+                        moved = false;
+                        return true;
+                    }
+                    default -> {
+                        return true;
+                    }
+                }
+            }
+        });
+    }
+
+    private final class AssistDragView extends View {
+        private final Paint lineShadowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint linePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint anchorPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint haloPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint ballFillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint ballStrokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint centerDotPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        private boolean active;
+        private float anchorX;
+        private float anchorY;
+        private float ballX;
+        private float ballY;
+        private float ballRadius;
+        private int lockedSide;
+        private boolean dragging;
+        private float startRawX;
+        private float startRawY;
+        private float originPointX;
+        private float originPointY;
+
+        AssistDragView(Activity context) {
+            super(context);
+            float density = context.getResources().getDisplayMetrics().density;
+            lineShadowPaint.setStyle(Paint.Style.STROKE);
+            lineShadowPaint.setStrokeWidth(3.2f * density);
+            lineShadowPaint.setStrokeCap(Paint.Cap.ROUND);
+            lineShadowPaint.setColor(0x66000000);
+
+            linePaint.setStyle(Paint.Style.STROKE);
+            linePaint.setStrokeWidth(1.6f * density);
+            linePaint.setStrokeCap(Paint.Cap.ROUND);
+            linePaint.setColor(Ui.ACCENT);
+
+            anchorPaint.setStyle(Paint.Style.FILL);
+            anchorPaint.setColor(Ui.ACCENT);
+
+            haloPaint.setStyle(Paint.Style.FILL);
+            haloPaint.setColor(0x388de4a8);
+
+            ballFillPaint.setStyle(Paint.Style.FILL);
+            ballFillPaint.setColor(0xe61b1b1b);
+
+            ballStrokePaint.setStyle(Paint.Style.STROKE);
+            ballStrokePaint.setStrokeWidth(1.8f * density);
+            ballStrokePaint.setColor(Ui.ACCENT);
+
+            centerDotPaint.setStyle(Paint.Style.FILL);
+            centerDotPaint.setColor(Ui.ACCENT);
+        }
+
+        void sync() {
+            updateGeometry(dragging);
+            invalidate();
+        }
+
+        private TriggerPointView selectedViewIfEligible() {
+            if (!library.triggerPoints.assistDragEnabled()) return null;
+            if (selected == NO_SELECTION) return null;
+            TriggerPoints.Point pt = library.triggerPoints.find(selected);
+            if (pt == null || pt.locked()) return null;
+            TriggerPointView view = pointViews.get(selected);
+            if (view == null || view.getWidth() <= 0 || view.getHeight() <= 0) return null;
+            if (stage.getWidth() <= 0 || stage.getHeight() <= 0) return null;
+            return view;
+        }
+
+        private void updateGeometry(boolean keepSide) {
+            TriggerPointView target = selectedViewIfEligible();
+            if (target == null) {
+                active = false;
+                if (!keepSide) lockedSide = 0;
+                return;
+            }
+            int sw = stage.getWidth();
+            int sh = stage.getHeight();
+            float left = target.getTranslationX();
+            float top = target.getTranslationY();
+            float w = target.getWidth();
+            float h = target.getHeight();
+            float centerX = left + w / 2f;
+            float centerY = top + h / 2f;
+
+            // Match the visual size of the top-left "返回" button (~40dp diameter) so the ball is easy to see and grab.
+            float diameter = dp(40);
+            if (backButton != null && backButton.getWidth() > 0 && backButton.getHeight() > 0) {
+                diameter = (backButton.getWidth() + backButton.getHeight()) / 2f;
+            }
+            ballRadius = diameter / 2f;
+
+            int side;
+            if (keepSide && lockedSide != 0) {
+                side = lockedSide;
+            } else {
+                // On the left half of screen -> extend right (+1); on the right half -> extend left (-1).
+                side = centerX <= sw / 2f ? 1 : -1;
+                lockedSide = side;
+            }
+
+            float stemLength = Math.max(dp(64), Math.min(dp(116), w * 0.72f));
+            anchorX = side > 0 ? (left + w) : left;
+            anchorY = centerY;
+
+            float pad = ballRadius + dp(8);
+            float rawBallX = anchorX + side * (stemLength + ballRadius);
+            // If clamped too close to the trigger box on the opposite side, allow flipping when not dragging.
+            if (!keepSide && ((side > 0 && rawBallX > sw - pad) || (side < 0 && rawBallX < pad))) {
+                side = -side;
+                lockedSide = side;
+                anchorX = side > 0 ? (left + w) : left;
+                rawBallX = anchorX + side * (stemLength + ballRadius);
+            }
+            ballX = Math.max(pad, Math.min(sw - pad, rawBallX));
+            ballY = Math.max(pad, Math.min(sh - pad, centerY));
+            active = true;
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            if (!active) return;
+
+            float dx = ballX - anchorX;
+            float dy = ballY - anchorY;
+            float dist = (float) Math.hypot(dx, dy);
+            float lineEndX = ballX;
+            float lineEndY = ballY;
+            if (dist > ballRadius + 1f) {
+                lineEndX = ballX - (dx / dist) * ballRadius;
+                lineEndY = ballY - (dy / dist) * ballRadius;
+            }
+
+            canvas.drawLine(anchorX, anchorY, lineEndX, lineEndY, lineShadowPaint);
+            canvas.drawLine(anchorX, anchorY, lineEndX, lineEndY, linePaint);
+            canvas.drawCircle(anchorX, anchorY, Math.max(2f, 2.5f * getResources().getDisplayMetrics().density), anchorPaint);
+
+            float haloR = ballRadius + (dragging ? dp(6) : dp(3));
+            canvas.drawCircle(ballX, ballY, haloR, haloPaint);
+            canvas.drawCircle(ballX, ballY, ballRadius, ballFillPaint);
+            canvas.drawCircle(ballX, ballY, ballRadius, ballStrokePaint);
+            canvas.drawCircle(ballX, ballY, Math.min(dp(4), Math.max(2f, ballRadius * 0.22f)), centerDotPaint);
+        }
+
+        @Override public boolean onTouchEvent(MotionEvent event) {
+            if (!active) return false;
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN -> {
+                    float hitRadius = Math.max(dp(26), ballRadius + dp(14));
+                    if (Math.hypot(event.getX() - ballX, event.getY() - ballY) > hitRadius) {
+                        return false;
+                    }
+                    TriggerPointView target = selectedViewIfEligible();
+                    if (target == null) return false;
+                    dragging = true;
+                    startRawX = event.getRawX();
+                    startRawY = event.getRawY();
+                    originPointX = target.getTranslationX();
+                    originPointY = target.getTranslationY();
+                    invalidate();
+                    return true;
+                }
+                case MotionEvent.ACTION_MOVE -> {
+                    if (!dragging) return false;
+                    TriggerPointView target = selectedViewIfEligible();
+                    if (target == null) {
+                        dragging = false;
+                        return false;
+                    }
+                    float dx = event.getRawX() - startRawX;
+                    float dy = event.getRawY() - startRawY;
+                    target.setTranslationX(confine(originPointX + dx, Math.max(0, stage.getWidth() - target.getWidth())));
+                    target.setTranslationY(confine(originPointY + dy, Math.max(0, stage.getHeight() - target.getHeight())));
+                    updateGeometry(true);
+                    invalidate();
+                    return true;
+                }
+                case MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (!dragging) return false;
+                    dragging = false;
+                    TriggerPointView target = selectedViewIfEligible();
+                    if (target != null) {
+                        saveGeometry(selected, target);
+                    }
+                    lockedSide = 0;
+                    updateGeometry(false);
+                    invalidate();
+                    return true;
+                }
+                default -> {
+                    return dragging;
+                }
+            }
+        }
+    }
+
+    private final class EdgeTriangleTab extends View {
+        private final Paint bgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint borderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint triPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path pillPath = new Path();
+        private final Path triPath = new Path();
+        private boolean collapsed;
+
+        EdgeTriangleTab(Activity context) {
+            super(context);
+            bgPaint.setStyle(Paint.Style.FILL);
+            bgPaint.setColor(0xf01b1b1b);
+            borderPaint.setStyle(Paint.Style.STROKE);
+            borderPaint.setStrokeWidth(Math.max(1f, dp(1)));
+            borderPaint.setColor(Ui.LINE);
+            triPaint.setStyle(Paint.Style.FILL);
+            triPaint.setColor(Ui.ACCENT);
+            setClickable(true);
+            setFocusable(true);
+            updateContentDescription();
+        }
+
+        void setCollapsed(boolean value) {
+            if (collapsed == value) return;
+            collapsed = value;
+            updateContentDescription();
+            invalidate();
+        }
+
+        private void updateContentDescription() {
+            setContentDescription(collapsed ? "展开热区设置面板" : "收起热区设置面板");
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            float w = getWidth();
+            float pillW = Math.min(w - dp(12), dp(68));
+            float pillH = dp(22);
+            float left = (w - pillW) / 2f;
+            float right = left + pillW;
+            float r = dp(10);
+
+            pillPath.reset();
+            pillPath.moveTo(left, 0f);
+            pillPath.lineTo(right, 0f);
+            pillPath.lineTo(right, pillH - r);
+            pillPath.quadTo(right, pillH, right - r, pillH);
+            pillPath.lineTo(left + r, pillH);
+            pillPath.quadTo(left, pillH, left, pillH - r);
+            pillPath.close();
+
+            canvas.drawPath(pillPath, bgPaint);
+
+            // Stroke only left, bottom corners, and right edge so the tab merges seamlessly with the top edge / panel bottom.
+            pillPath.reset();
+            pillPath.moveTo(left, 0f);
+            pillPath.lineTo(left, pillH - r);
+            pillPath.quadTo(left, pillH, left + r, pillH);
+            pillPath.lineTo(right - r, pillH);
+            pillPath.quadTo(right, pillH, right, pillH - r);
+            pillPath.lineTo(right, 0f);
+            canvas.drawPath(pillPath, borderPaint);
+
+            float cx = w / 2f;
+            float cy = pillH / 2f;
+            float density = getResources().getDisplayMetrics().density;
+            float halfW = 6.5f * density;
+            float halfH = 4f * density;
+            float offset = 0.5f * density;
+            triPath.reset();
+            if (collapsed) {
+                // Downward triangle ▼ when folded at top edge (tap to expand).
+                triPath.moveTo(cx - halfW, cy - halfH + offset);
+                triPath.lineTo(cx + halfW, cy - halfH + offset);
+                triPath.lineTo(cx, cy + halfH + offset);
+            } else {
+                // Upward triangle ▲ when expanded (tap to collapse).
+                triPath.moveTo(cx - halfW, cy + halfH - offset);
+                triPath.lineTo(cx + halfW, cy + halfH - offset);
+                triPath.lineTo(cx, cy - halfH - offset);
+            }
+            triPath.close();
+            canvas.drawPath(triPath, triPaint);
+        }
     }
 
     private void requestPermission() {
@@ -728,9 +1290,35 @@ public final class TriggerPointActivity extends Activity {
     }
 
     private void updatePermissionButton() {
+        if (toggleOverlayBtn != null) {
+            boolean on = library.triggerPoints.enabled();
+            toggleOverlayBtn.setText(on ? "固定触发热区：已开启（点此关闭）" : "固定触发热区：已关闭（点此开启）");
+            toggleOverlayBtn.setTextColor(on ? Ui.ACCENT : Ui.SECONDARY);
+            toggleOverlayBtn.setBackground(new RippleDrawable(
+                    ColorStateList.valueOf(0x288de4a8),
+                    Ui.shape(this, on ? 0xff1b2b22 : Ui.CONTROL, 8, on ? 0xff3b6e50 : Ui.LINE),
+                    null));
+        }
         boolean needOverlay = !library.triggerPoints.passthroughEnabled() || library.triggerPoints.showMarkers();
         permission.setVisibility(!pointViews.isEmpty() && needOverlay && !Settings.canDrawOverlays(this)
                 ? View.VISIBLE : View.GONE);
+    }
+
+    private void toggleTriggerOverlay() {
+        boolean next = !library.triggerPoints.enabled();
+        library.triggerPoints.setEnabled(next);
+        if (next) {
+            if (library.triggerPoints.all().isEmpty()) {
+                toast("已开启，请先框选热区并绑定音效");
+            } else {
+                startOverlayIfAllowed();
+                toast("已开启固定触发热区");
+            }
+        } else {
+            stopService(new Intent(this, TriggerOverlayService.class));
+            toast("已关闭固定触发热区");
+        }
+        updatePermissionButton();
     }
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
@@ -744,6 +1332,7 @@ public final class TriggerPointActivity extends Activity {
     }
 
     private void startOverlayIfAllowed() {
+        if (!library.triggerPoints.enabled()) return;
         if (library.triggerPoints.all().isEmpty()) return;
         boolean canPassthrough = library.triggerPoints.passthroughEnabled()
                 && VirtualMicController.get(this).hasShizukuPermission();

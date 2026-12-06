@@ -31,12 +31,12 @@ final class FloatingPositionEditor extends FrameLayout {
         this.cancel = cancel;
         buttonSize = Ui.dp(context, settings.buttonSize());
         margin = Ui.dp(context, FloatingSettings.POSITION_MARGIN_DP);
-        setBackgroundColor(0x97101814);
+        setBackgroundColor(0x970d0d0d);
         setClickable(true);
         setFocusableInTouchMode(true);
 
         controls = Ui.column(context);
-        controls.setBackground(Ui.shape(context, 0xf023322a, 16, Ui.LINE));
+        controls.setBackground(Ui.shape(context, 0xf21e1e1e, 16, Ui.LINE));
         int padding = Ui.dp(context, 12);
         controls.setPadding(padding, padding, padding, padding);
         Ui.below(controls, Ui.text(context, "调整悬浮窗位置", 18, Ui.TEXT, true), 0);

@@ -12,18 +12,23 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadLocalRandom;
 
 final class SoundLibrary {
@@ -34,6 +39,8 @@ final class SoundLibrary {
     static final String GROUPS = "wheel.groups";
     static final String IMPORTS = "imports";
     static final String SETS = "soundSets";
+    static final String SOUND_ORDER = "sounds.order";
+    static final String HIDDEN_BUNDLED = "sounds.hiddenBundled";
     static final String SLOT_PREFIX = "wheel.slot.";
     private static final String MIGRATED_SLOTS = "wheel.slotsMigrated";
     private static final String EXTRA_PAGE = "wheel.extraPage";
@@ -49,6 +56,8 @@ final class SoundLibrary {
     private static final String LAST_SET_ENTRY = "lastPlayedSetEntry";
     private static final String PLAYED_IN_ROUND = "set.round.played.";
     private static final String LAST_IN_ROUND = "set.round.last.";
+    static final String EXTERNAL_BUILTIN_DIR = "内置音效";
+    static final String EXTERNAL_IMPORTED_DIR = "已导入音效";
 
     record Sound(String id, String filename, boolean bundled) implements Playable {
         @Override public String title() {
@@ -76,8 +85,12 @@ final class SoundLibrary {
     final TriggerPoints triggerPoints;
     private final Context context;
     private final File importsDir;
+    private final Object externalSyncLock = new Object();
+    private final ExecutorService externalSyncExecutor = Executors.newSingleThreadExecutor();
     private final List<Sound> bundled = new ArrayList<>();
     private final List<Sound> imported = new ArrayList<>();
+    private final List<String> soundOrder = new ArrayList<>();
+    private final Set<String> hiddenBundled = new HashSet<>();
     private final List<SoundSet> sets = new ArrayList<>();
     private final List<WheelGroup> groups = new ArrayList<>();
 
@@ -95,10 +108,22 @@ final class SoundLibrary {
         playback = new PlaybackSettings(preferences);
         triggerPoints = new TriggerPoints(preferences);
         importsDir = new File(context.getFilesDir(), "sounds");
+        hiddenBundled.addAll(preferences.getStringSet(HIDDEN_BUNDLED, Collections.emptySet()));
         try {
-            bundled.addAll(bundledSounds(context.getAssets().list(ASSET_DIRECTORY)));
+            for (Sound s : bundledSounds(context.getAssets().list(ASSET_DIRECTORY))) {
+                if (!hiddenBundled.contains(s.id())) bundled.add(s);
+            }
         } catch (IOException e) {
             android.util.Log.w("SRVR", "Could not read bundled sounds", e);
+        }
+        try {
+            JSONArray savedOrder = new JSONArray(preferences.getString(SOUND_ORDER, "[]"));
+            for (int i = 0; i < savedOrder.length(); i++) {
+                String id = savedOrder.optString(i, "");
+                if (!id.isEmpty() && !soundOrder.contains(id)) soundOrder.add(id);
+            }
+        } catch (JSONException e) {
+            android.util.Log.w("SRVR", "Could not read sound order", e);
         }
         try {
             JSONArray savedSounds = new JSONArray(preferences.getString(IMPORTS, "[]"));
@@ -151,9 +176,42 @@ final class SoundLibrary {
     }
 
     List<Sound> sounds() {
-        List<Sound> result = new ArrayList<>(bundled);
-        result.addAll(imported);
-        return result;
+        List<Sound> all = new ArrayList<>(bundled.size() + imported.size());
+        all.addAll(bundled);
+        all.addAll(imported);
+        if (soundOrder.isEmpty()) return all;
+        Map<String, Sound> byId = new HashMap<>(all.size() * 2);
+        for (Sound s : all) byId.put(s.id(), s);
+        List<Sound> ordered = new ArrayList<>(all.size());
+        for (String id : soundOrder) {
+            Sound s = byId.remove(id);
+            if (s != null) ordered.add(s);
+        }
+        for (Sound s : all) {
+            if (byId.remove(s.id()) != null) ordered.add(s);
+        }
+        return ordered;
+    }
+
+    void reorderSounds(List<String> orderedIds) {
+        soundOrder.clear();
+        if (orderedIds != null) {
+            Set<String> seen = new HashSet<>();
+            for (String id : orderedIds) {
+                if (id != null && !id.isEmpty() && seen.add(id)) {
+                    soundOrder.add(id);
+                }
+            }
+        }
+        preferences.edit().putString(SOUND_ORDER, encodeStringList(soundOrder)).apply();
+    }
+
+    List<Sound> bundledOnly() {
+        return new ArrayList<>(bundled);
+    }
+
+    List<Sound> importedOnly() {
+        return new ArrayList<>(imported);
     }
 
     Sound soundById(String id) {
@@ -472,6 +530,160 @@ final class SoundLibrary {
         return new File(importsDir, sound.id());
     }
 
+    @SuppressWarnings("deprecation")
+    File externalSoundsRoot() {
+        File[] mediaDirs = context.getExternalMediaDirs();
+        if (mediaDirs != null) {
+            for (File mediaDir : mediaDirs) {
+                if (mediaDir != null) {
+                    return new File(mediaDir, "sounds");
+                }
+            }
+        }
+        File extFiles = context.getExternalFilesDir("sounds");
+        return extFiles != null ? extFiles : importsDir;
+    }
+
+    File externalBuiltinDir() {
+        return new File(externalSoundsRoot(), EXTERNAL_BUILTIN_DIR);
+    }
+
+    File externalImportedDir() {
+        return new File(externalSoundsRoot(), EXTERNAL_IMPORTED_DIR);
+    }
+
+    static String displayPath(File dir) {
+        if (dir == null) return "";
+        String abs = dir.getAbsolutePath();
+        String primaryPrefix = "/storage/emulated/0/";
+        if (abs.startsWith(primaryPrefix)) {
+            return "内部存储/" + abs.substring(primaryPrefix.length());
+        }
+        return abs;
+    }
+
+    static String primaryRelativePath(File dir) {
+        if (dir == null) return null;
+        String abs = dir.getAbsolutePath();
+        String primaryPrefix = "/storage/emulated/0/";
+        if (abs.startsWith(primaryPrefix)) {
+            return abs.substring(primaryPrefix.length());
+        }
+        if ("/storage/emulated/0".equals(abs)) {
+            return "";
+        }
+        return null;
+    }
+
+    void syncExternalSoundFoldersAsync() {
+        List<Sound> bundledSnapshot = bundledOnly();
+        List<Sound> importedSnapshot = importedOnly();
+        externalSyncExecutor.execute(() -> syncExternalSoundFoldersInternal(bundledSnapshot, importedSnapshot));
+    }
+
+    void syncExternalSoundFolders() {
+        List<Sound> bundledSnapshot = bundledOnly();
+        List<Sound> importedSnapshot = importedOnly();
+        syncExternalSoundFoldersInternal(bundledSnapshot, importedSnapshot);
+    }
+
+    private void syncExternalSoundFoldersInternal(List<Sound> bundledSnapshot, List<Sound> importedSnapshot) {
+        synchronized (externalSyncLock) {
+            File root = externalSoundsRoot();
+            File builtinDir = new File(root, EXTERNAL_BUILTIN_DIR);
+            File importedDir = new File(root, EXTERNAL_IMPORTED_DIR);
+            if (!builtinDir.isDirectory()) builtinDir.mkdirs();
+            if (!importedDir.isDirectory()) importedDir.mkdirs();
+
+            File nomedia = new File(root, ".nomedia");
+            if (!nomedia.exists()) {
+                try {
+                    nomedia.createNewFile();
+                } catch (IOException ignored) {}
+            }
+
+            Set<String> usedBuiltin = new HashSet<>();
+            for (Sound sound : bundledSnapshot) {
+                String targetName = uniqueFilename(sanitizeFilename(sound.filename()), usedBuiltin);
+                File target = new File(builtinDir, targetName);
+                if (target.isFile() && target.length() > 0) continue;
+                try (InputStream in = context.getAssets().open(sound.assetPath())) {
+                    copyStreamAtomically(in, target);
+                } catch (IOException e) {
+                    android.util.Log.w("SRVR", "Could not mirror bundled sound: " + sound.filename(), e);
+                }
+            }
+
+            Map<String, String> importedNames = computeImportedMirrorNames(importedSnapshot);
+            for (Sound sound : importedSnapshot) {
+                File src = file(sound);
+                if (!src.isFile()) continue;
+                String targetName = importedNames.get(sound.id());
+                if (targetName == null) continue;
+                File target = new File(importedDir, targetName);
+                if (target.isFile() && target.length() == src.length()) continue;
+                try (InputStream in = new FileInputStream(src)) {
+                    copyStreamAtomically(in, target);
+                } catch (IOException e) {
+                    android.util.Log.w("SRVR", "Could not mirror imported sound: " + sound.filename(), e);
+                }
+            }
+        }
+    }
+
+    private static Map<String, String> computeImportedMirrorNames(List<Sound> importedSnapshot) {
+        Map<String, String> names = new HashMap<>();
+        Set<String> used = new HashSet<>();
+        for (Sound sound : importedSnapshot) {
+            String name = uniqueFilename(sanitizeFilename(sound.filename()), used);
+            names.put(sound.id(), name);
+        }
+        return names;
+    }
+
+    private static String sanitizeFilename(String raw) {
+        String clean = raw == null ? "" : raw.trim();
+        clean = clean.replace('/', '_').replace('\\', '_').replace('\0', '_');
+        if (clean.isEmpty() || ".".equals(clean) || "..".equals(clean)) {
+            return "sound.wav";
+        }
+        return clean;
+    }
+
+    private static String uniqueFilename(String candidate, Set<String> used) {
+        String key = candidate.toLowerCase(Locale.ROOT);
+        if (used.add(key)) return candidate;
+        int dot = candidate.lastIndexOf('.');
+        String base = dot > 0 ? candidate.substring(0, dot) : candidate;
+        String ext = dot > 0 ? candidate.substring(dot) : "";
+        for (int n = 2; n < 10000; n++) {
+            String next = base + " (" + n + ")" + ext;
+            if (used.add(next.toLowerCase(Locale.ROOT))) return next;
+        }
+        return base + "_" + UUID.randomUUID() + ext;
+    }
+
+    private static void copyStreamAtomically(InputStream in, File target) throws IOException {
+        File parent = target.getParentFile();
+        if (parent != null && !parent.isDirectory()) parent.mkdirs();
+        File tmp = File.createTempFile("sync-", ".tmp", parent);
+        try {
+            try (FileOutputStream out = new FileOutputStream(tmp)) {
+                byte[] buffer = new byte[32 * 1024];
+                int count;
+                while ((count = in.read(buffer)) != -1) {
+                    out.write(buffer, 0, count);
+                }
+            }
+            if (target.exists()) target.delete();
+            if (!tmp.renameTo(target)) {
+                throw new IOException("Could not move synced file to " + target);
+            }
+        } finally {
+            if (tmp.exists()) tmp.delete();
+        }
+    }
+
     // File I/O runs on the import executor. The UI thread registers completed copies.
     Sound copy(Uri uri) throws IOException {
         ContentResolver resolver = context.getContentResolver();
@@ -515,11 +727,44 @@ final class SoundLibrary {
             edit.putString(SETS, encodeSets());
         }
         edit.apply();
+        syncExternalSoundFoldersAsync();
     }
 
     void remove(Sound sound) {
-        if (sound.bundled() || !imported.remove(sound)) return;
-        SharedPreferences.Editor edit = preferences.edit().putString(IMPORTS, encodeImports())
+        if (sound == null) return;
+        if (sound.bundled()) {
+            if (!bundled.remove(sound)) return;
+            hiddenBundled.add(sound.id());
+            soundOrder.remove(sound.id());
+            SharedPreferences.Editor edit = preferences.edit()
+                    .putStringSet(HIDDEN_BUNDLED, new HashSet<>(hiddenBundled))
+                    .putString(SOUND_ORDER, encodeStringList(soundOrder))
+                    .remove(SETTINGS_PREFIX + sound.id());
+            for (int i = 0; i < sets.size(); i++) {
+                SoundSet set = sets.get(i);
+                List<SoundSet.Entry> entries = new ArrayList<>(set.entries());
+                if (entries.removeIf(entry -> entry.soundId().equals(sound.id()))) sets.set(i, set.withEntries(entries));
+            }
+            edit.putString(SETS, encodeSets());
+            clearReferences(edit, sound.id());
+            if (edit.commit()) {
+                String safeName = sanitizeFilename(sound.filename());
+                externalSyncExecutor.execute(() -> {
+                    synchronized (externalSyncLock) {
+                        File mirror = new File(externalBuiltinDir(), safeName);
+                        if (mirror.isFile()) mirror.delete();
+                    }
+                });
+            }
+            return;
+        }
+        if (!imported.contains(sound)) return;
+        String mirrorToDelete = computeImportedMirrorNames(importedOnly()).get(sound.id());
+        if (!imported.remove(sound)) return;
+        soundOrder.remove(sound.id());
+        SharedPreferences.Editor edit = preferences.edit()
+                .putString(IMPORTS, encodeImports())
+                .putString(SOUND_ORDER, encodeStringList(soundOrder))
                 .remove(SETTINGS_PREFIX + sound.id());
         for (int i = 0; i < sets.size(); i++) {
             SoundSet set = sets.get(i);
@@ -528,7 +773,17 @@ final class SoundLibrary {
         }
         edit.putString(SETS, encodeSets());
         clearReferences(edit, sound.id());
-        if (edit.commit()) file(sound).delete();
+        if (edit.commit()) {
+            file(sound).delete();
+            if (mirrorToDelete != null) {
+                externalSyncExecutor.execute(() -> {
+                    synchronized (externalSyncLock) {
+                        File mirror = new File(externalImportedDir(), mirrorToDelete);
+                        if (mirror.isFile()) mirror.delete();
+                    }
+                });
+            }
+        }
     }
 
     void remove(SoundSet set) {
@@ -602,5 +857,11 @@ final class SoundLibrary {
             entries.put(entry);
         }
         return entries.toString();
+    }
+
+    private static String encodeStringList(List<String> items) {
+        JSONArray array = new JSONArray();
+        for (String item : items) array.put(item);
+        return array.toString();
     }
 }

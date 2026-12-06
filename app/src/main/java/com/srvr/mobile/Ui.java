@@ -23,14 +23,15 @@ import java.util.function.IntConsumer;
 import java.util.function.IntFunction;
 
 final class Ui {
-    static final int BG = 0xff0d1312;
-    static final int CARD = 0xff141f1c;
-    static final int CONTROL = 0xff20312a;
-    static final int LINE = 0xff30443b;
-    static final int TEXT = 0xffeef7f0;
-    static final int SECONDARY = 0xffadc0b5;
+    static final int BG = 0xff111111;
+    static final int NAV_BG = 0xff191919;
+    static final int CARD = 0xff1b1b1b;
+    static final int CONTROL = 0xff272727;
+    static final int LINE = 0xff2f2f2f;
+    static final int TEXT = 0xffefefef;
+    static final int SECONDARY = 0xff9a9a9a;
     static final int ACCENT = 0xff8de4a8;
-    static final int DARK_GREEN = 0xff11271b;
+    static final int DARK_GREEN = 0xff0f2418;
     static final int MATCH = ViewGroup.LayoutParams.MATCH_PARENT;
     static final int WRAP = ViewGroup.LayoutParams.WRAP_CONTENT;
 
@@ -92,7 +93,8 @@ final class Ui {
         LinearLayout card = column(context);
         int padding = dp(context, 12);
         card.setPadding(padding, padding, padding, padding);
-        card.setBackground(shape(context, CARD, 18, LINE));
+        card.setBackground(shape(context, CARD, 10, 0));
+        card.setClipToOutline(true);
         return card;
     }
 
@@ -154,7 +156,7 @@ final class Ui {
     static void styleFloatingButton(ImageButton button, FloatingSettings settings) {
         Context context = button.getContext();
         button.setBackground(new RippleDrawable(ColorStateList.valueOf(0x458de4a8),
-                shape(context, 0xff19392b, settings.buttonSize() / 2, ACCENT), null));
+                shape(context, 0xff1e2420, settings.buttonSize() / 2, ACCENT), null));
         int padding = dp(context, settings.buttonSize() / 4f);
         button.setPadding(padding, padding, padding, padding);
         button.setAlpha(1f - settings.transparency() / 100f);

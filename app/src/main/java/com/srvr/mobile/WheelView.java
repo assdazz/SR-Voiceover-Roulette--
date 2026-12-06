@@ -205,9 +205,9 @@ final class WheelView extends View {
 
             Playable sound = soundAt(i);
             boolean chosen = sound != null && selected == i;
-            int fill = ring == 0 ? 0xff20312a : 0xff182621;
-            if (sound == null) fill = ring == 0 ? 0xff15201c : 0xff121c18;
-            else if (chosen) fill = 0xff2aaa65;
+            int fill = ring == 0 ? 0xff262626 : 0xff1f1f1f;
+            if (sound == null) fill = ring == 0 ? 0xff1b1b1b : 0xff161616;
+            else if (chosen) fill = 0xff34b36f;
             outlinePath(canvas, active ? Ui.ACCENT : fill, dp);
 
             String label = sound == null ? "＋" : sound.title();
@@ -224,7 +224,7 @@ final class WheelView extends View {
         boolean centerActive = pressed == CENTER || nodes.focused == CENTER;
         slice.reset();
         slice.addOval(hub, Path.Direction.CW);
-        outlinePath(canvas, centerActive ? Ui.ACCENT : 0xff17271f, dp);
+        outlinePath(canvas, centerActive ? Ui.ACCENT : 0xff1a1a1a, dp);
         int centerText = centerActive ? Ui.DARK_GREEN : Ui.ACCENT;
         paint.setColor(centerText);
         float mark = Math.min(centerRadius * 0.16f, 5.5f * dp);
@@ -257,7 +257,7 @@ final class WheelView extends View {
         canvas.drawPath(slice, paint);
         paint.setStyle(Paint.Style.STROKE);
         paint.setStrokeWidth(stroke);
-        paint.setColor(0xff60716b);
+        paint.setColor(0xff464646);
         canvas.drawPath(slice, paint);
         paint.setStyle(Paint.Style.FILL);
     }

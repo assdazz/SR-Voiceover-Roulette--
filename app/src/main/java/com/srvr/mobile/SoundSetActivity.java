@@ -4,6 +4,8 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.res.ColorStateList;
+import android.graphics.drawable.RippleDrawable;
 import android.os.Bundle;
 import android.text.InputFilter;
 import android.text.Layout;
@@ -69,14 +71,14 @@ public final class SoundSetActivity extends Activity {
     private void buildScreen() {
         LinearLayout page = Ui.screen(this);
         LinearLayout toolbar = Ui.row(this);
-        title = Ui.text(this, "", 23, Ui.TEXT, true);
-        title.setMinHeight(dp(48));
+        title = Ui.text(this, "", 20, Ui.TEXT, true);
+        title.setMinHeight(dp(40));
         title.setGravity(Gravity.CENTER_VERTICAL);
         title.setMaxLines(2);
         title.setEllipsize(TextUtils.TruncateAt.END);
         title.setOnClickListener(view -> rename());
         toolbar.addView(title, new LinearLayout.LayoutParams(0, Ui.WRAP, 1));
-        Button importButton = Ui.button(this, "导入音频", true);
+        Button importButton = compactButton("导入音频 +", true);
         importButton.setOnClickListener(view -> SoundImport.open(this));
         LinearLayout.LayoutParams action = new LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP);
         action.setMarginStart(dp(8));
@@ -86,76 +88,139 @@ public final class SoundSetActivity extends Activity {
         ScrollView scroll = new ScrollView(this);
         page.addView(scroll, new LinearLayout.LayoutParams(Ui.MATCH, 0, 1));
         LinearLayout body = Ui.column(this);
-        body.setPadding(0, dp(12), 0, dp(24));
+        body.setPadding(0, dp(8), 0, dp(20));
         scroll.addView(body, new ScrollView.LayoutParams(Ui.MATCH, Ui.WRAP));
 
-        LinearLayout playback = Ui.card(this);
+        LinearLayout playback = compactCard();
         Ui.below(playback, labelRow("播放方式", 1f, "每次播放的数量", 1.25f), 0);
         LinearLayout choices = Ui.row(this);
         choices.setBaselineAligned(false);
-        mode = Ui.menuButton(this, "");
+        mode = compactMenuButton("");
         mode.setOnClickListener(view -> chooseMode());
         choices.addView(mode, new LinearLayout.LayoutParams(0, Ui.MATCH, 1));
-        amount = Ui.menuButton(this, "");
+        amount = compactMenuButton("");
         amount.setSingleLine(false);
         amount.setBreakStrategy(Layout.BREAK_STRATEGY_BALANCED);
         amount.setOnClickListener(view -> chooseAmount());
         LinearLayout.LayoutParams amountLayout = new LinearLayout.LayoutParams(0, Ui.MATCH, 1.25f);
         amountLayout.setMarginStart(dp(6));
         choices.addView(amount, amountLayout);
-        Ui.below(playback, choices, 5);
+        Ui.below(playback, choices, 3);
         Ui.below(body, playback, 0);
-        LinearLayout triggering = Ui.card(this);
+
+        LinearLayout triggering = compactCard();
         Ui.below(triggering, labelRow("触发方式", 1f, "同一播放集再次触发时", 1.25f), 0);
         LinearLayout triggerChoices = Ui.row(this);
         triggerChoices.setBaselineAligned(false);
-        trigger = Ui.menuButton(this, "");
+        trigger = compactMenuButton("");
         trigger.setOnClickListener(view -> chooseTrigger());
         triggerChoices.addView(trigger, new LinearLayout.LayoutParams(0, Ui.MATCH, 1));
-        interrupt = Ui.menuButton(this, "");
+        interrupt = compactMenuButton("");
         interrupt.setOnClickListener(view -> chooseInterrupt());
         LinearLayout.LayoutParams interruptLayout = new LinearLayout.LayoutParams(0, Ui.MATCH, 1.25f);
         interruptLayout.setMarginStart(dp(6));
         triggerChoices.addView(interrupt, interruptLayout);
-        Ui.below(triggering, triggerChoices, 5);
-        Ui.below(body, triggering, 8);
+        Ui.below(triggering, triggerChoices, 3);
+        Ui.below(body, triggering, 6);
 
+        LinearLayout soundCard = compactCard();
+        Ui.below(soundCard, Ui.text(this, "音效", 12, Ui.SECONDARY, true), 0);
         LinearLayout actions = Ui.row(this);
-        Button add = Ui.menuButton(this, "从音效库添加");
+        actions.setBaselineAligned(false);
+        Button add = compactMenuButton("从音效库添加");
+        add.setSingleLine(true);
+        add.setEllipsize(TextUtils.TruncateAt.END);
+        add.setPadding(dp(8), dp(4), dp(6), dp(4));
         add.setOnClickListener(view -> addFromLibrary());
-        Ui.weighted(actions, add, 0);
-        preview = Ui.button(this, "试听播放集", false);
+        actions.addView(add, new LinearLayout.LayoutParams(0, Ui.MATCH, 1f));
+
+        LinearLayout playbackBtns = Ui.row(this);
+        playbackBtns.setBaselineAligned(false);
+        preview = compactButton("试听播放集", false);
+        preview.setSingleLine(true);
+        preview.setEllipsize(TextUtils.TruncateAt.END);
+        preview.setPadding(dp(4), dp(4), dp(4), dp(4));
         preview.setOnClickListener(view -> {
             SoundSet set = current();
             if (set != null) SoundPlayer.play(this, set);
         });
-        Ui.weighted(actions, preview, 8);
-        Button stop = Ui.button(this, "停止", false);
-        stop.setOnClickListener(view -> SoundPlayer.stopSet(id));
-        LinearLayout.LayoutParams stopLayout = new LinearLayout.LayoutParams(Ui.WRAP, Ui.WRAP);
-        stopLayout.setMarginStart(dp(6));
-        actions.addView(stop, stopLayout);
-        Ui.below(body, actions, 8);
+        playbackBtns.addView(preview, new LinearLayout.LayoutParams(0, Ui.MATCH, 1f));
 
-        LinearLayout tableCard = Ui.card(this);
-        removeSelected = Ui.button(this, "删除选中音效配置", false);
+        Button stop = compactButton("停止", false);
+        stop.setSingleLine(true);
+        stop.setPadding(dp(4), dp(4), dp(4), dp(4));
+        stop.setOnClickListener(view -> SoundPlayer.stopSet(id));
+        LinearLayout.LayoutParams stopLayout = new LinearLayout.LayoutParams(0, Ui.MATCH, 1f);
+        stopLayout.setMarginStart(dp(6));
+        playbackBtns.addView(stop, stopLayout);
+
+        LinearLayout.LayoutParams rightBtnsLayout = new LinearLayout.LayoutParams(0, Ui.MATCH, 1.25f);
+        rightBtnsLayout.setMarginStart(dp(6));
+        actions.addView(playbackBtns, rightBtnsLayout);
+        Ui.below(soundCard, actions, 3);
+        Ui.below(body, soundCard, 6);
+
+        LinearLayout tableCard = compactCard();
+        removeSelected = compactButton("删除选中音效配置", false);
         removeSelected.setOnClickListener(view -> removeSelection());
         Ui.below(tableCard, removeSelected, 0);
         table = Ui.column(this);
-        Ui.below(tableCard, table, 8);
-        Ui.below(body, tableCard, 10);
-        Button remove = Ui.button(this, "删除播放集", false);
+        Ui.below(tableCard, table, 6);
+        Ui.below(body, tableCard, 6);
+
+        Button remove = compactButton("删除播放集", false);
+        remove.setTextColor(0xffff6b6b);
+        remove.setBackground(new RippleDrawable(
+                ColorStateList.valueOf(0x33ff6b6b),
+                Ui.shape(this, 0xff2e1818, 5, 0xff8f3333),
+                null));
         remove.setOnClickListener(view -> confirmRemove());
-        Ui.below(body, remove, 12);
+        Ui.below(body, remove, 8);
+    }
+
+    private LinearLayout compactCard() {
+        LinearLayout card = Ui.column(this);
+        card.setPadding(dp(10), dp(7), dp(10), dp(8));
+        card.setBackground(Ui.shape(this, Ui.CARD, 6, 0));
+        return card;
+    }
+
+    private Button compactButton(String label, boolean primary) {
+        Button button = new Button(this);
+        button.setText(label);
+        button.setAllCaps(false);
+        button.setIncludeFontPadding(false);
+        button.setTextSize(13);
+        button.setTextColor(primary ? 0xff0d1117 : Ui.TEXT);
+        button.setGravity(Gravity.CENTER);
+        button.setMinHeight(dp(34));
+        button.setMinimumHeight(dp(34));
+        button.setMinWidth(0);
+        button.setMinimumWidth(0);
+        button.setPadding(dp(10), dp(4), dp(10), dp(4));
+        button.setStateListAnimator(null);
+        button.setBackground(new RippleDrawable(
+                ColorStateList.valueOf(primary ? 0x330d1117 : 0x288de4a8),
+                Ui.shape(this, primary ? Ui.ACCENT : Ui.CONTROL, 5, primary ? 0 : Ui.LINE),
+                null));
+        return button;
+    }
+
+    private Button compactMenuButton(String label) {
+        Button button = compactButton(label, false);
+        button.setPadding(dp(10), dp(4), dp(8), dp(4));
+        button.setCompoundDrawablesRelativeWithIntrinsicBounds(0, 0, R.drawable.ic_dropdown, 0);
+        button.setCompoundDrawablePadding(dp(4));
+        return button;
     }
 
     private LinearLayout labelRow(String leftLabel, float leftWeight, String rightLabel, float rightWeight) {
         LinearLayout labels = Ui.row(this);
         labels.setGravity(Gravity.BOTTOM);
         labels.setBaselineAligned(false);
-        TextView left = Ui.text(this, leftLabel, 13, Ui.SECONDARY, true);
+        TextView left = Ui.text(this, leftLabel, 12, Ui.SECONDARY, true);
         labels.addView(left, new LinearLayout.LayoutParams(0, Ui.WRAP, leftWeight));
-        TextView right = Ui.text(this, rightLabel, 13, Ui.SECONDARY, true);
+        TextView right = Ui.text(this, rightLabel, 12, Ui.SECONDARY, true);
         LinearLayout.LayoutParams rightLp = new LinearLayout.LayoutParams(0, Ui.WRAP, rightWeight);
         rightLp.setMarginStart(dp(6));
         labels.addView(right, rightLp);
@@ -213,21 +278,21 @@ public final class SoundSetActivity extends Activity {
     private LinearLayout row(boolean header, boolean selected, String name, String volume, String pitch, String speed) {
         LinearLayout row = Ui.row(this);
         row.setBaselineAligned(false);
-        row.setMinimumHeight(dp(48));
+        row.setMinimumHeight(dp(38));
         row.setSelected(selected);
-        row.setBackground(Ui.shape(this, header || selected ? Ui.CONTROL : Ui.BG, 8,
+        row.setBackground(Ui.shape(this, header || selected ? Ui.CONTROL : Ui.BG, 5,
                 selected ? Ui.ACCENT : 0));
-        addCell(row, name, header, 1.26f, 2);
-        addCell(row, volume, header, 0.70f, 2);
-        addCell(row, pitch, header, 1.08f, Integer.MAX_VALUE);
-        addCell(row, speed, header, 1.12f, 2);
+        addCell(row, name, header, 1.30f, 2, Gravity.START | Gravity.CENTER_VERTICAL);
+        addCell(row, volume, header, 0.95f, 2, Gravity.CENTER);
+        addCell(row, pitch, header, 0.95f, Integer.MAX_VALUE, Gravity.CENTER);
+        addCell(row, speed, header, 0.95f, 2, Gravity.CENTER);
         return row;
     }
 
-    private void addCell(LinearLayout row, String value, boolean header, float weight, int maxLines) {
-        TextView cell = Ui.text(this, value, 13, header ? Ui.ACCENT : Ui.TEXT, header);
-        cell.setPadding(dp(4), dp(6), dp(4), dp(6));
-        cell.setGravity(Gravity.CENTER_VERTICAL);
+    private void addCell(LinearLayout row, String value, boolean header, float weight, int maxLines, int gravity) {
+        TextView cell = Ui.text(this, value, 12, header ? Ui.ACCENT : Ui.TEXT, header);
+        cell.setPadding(dp(4), dp(4), dp(4), dp(4));
+        cell.setGravity(gravity);
         if (maxLines != Integer.MAX_VALUE) {
             cell.setMaxLines(maxLines);
             cell.setEllipsize(TextUtils.TruncateAt.END);

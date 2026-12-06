@@ -13,8 +13,10 @@ import java.util.function.UnaryOperator;
 
 final class TriggerPoints {
     static final String KEY = "trigger.points";
+    static final String KEY_ENABLED = "trigger.enabled";
     static final String KEY_PASSTHROUGH = "trigger.passthrough";
     static final String KEY_SHOW_MARKERS = "trigger.showMarkers";
+    static final String KEY_ASSIST_DRAG = "trigger.assistDrag";
 
     static final float MIN_SIZE = 0.04f;
     static final float MAX_SIZE = 0.95f;
@@ -57,6 +59,14 @@ final class TriggerPoints {
         this.preferences = preferences;
     }
 
+    boolean enabled() {
+        return preferences.getBoolean(KEY_ENABLED, true);
+    }
+
+    void setEnabled(boolean value) {
+        preferences.edit().putBoolean(KEY_ENABLED, value).apply();
+    }
+
     boolean passthroughEnabled() {
         return preferences.getBoolean(KEY_PASSTHROUGH, true);
     }
@@ -71,6 +81,14 @@ final class TriggerPoints {
 
     void setShowMarkers(boolean value) {
         preferences.edit().putBoolean(KEY_SHOW_MARKERS, value).apply();
+    }
+
+    boolean assistDragEnabled() {
+        return preferences.getBoolean(KEY_ASSIST_DRAG, true);
+    }
+
+    void setAssistDragEnabled(boolean value) {
+        preferences.edit().putBoolean(KEY_ASSIST_DRAG, value).apply();
     }
 
     List<Point> all() {

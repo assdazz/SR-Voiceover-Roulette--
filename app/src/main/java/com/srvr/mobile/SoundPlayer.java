@@ -122,14 +122,25 @@ final class SoundPlayer {
     }
 
     static Playback playPoint(Context context, TriggerPoints.Point point, Playable item) {
-        if (item instanceof SoundSet) return play(context, item);
+        return playPoint(context, point, item, null);
+    }
+
+    static Playback playPoint(Context context, TriggerPoints.Point point, Playable item, Runnable onStarted) {
+        if (item instanceof SoundSet) {
+            Playback p = play(context, item);
+            if (p != null && onStarted != null) onStarted.run();
+            return p;
+        }
         Context app = context.getApplicationContext();
         SoundLibrary library = SoundLibrary.get(app);
         SoundLibrary.Sound sound = (SoundLibrary.Sound) item;
         SoundSettings settings = point.settings();
         String key = pointKey(point.number());
         if (settings.interrupt) stopMatching(key);
-        return playClip(app, sound, settings, key, () -> library.rememberPlayback(sound), null);
+        return playClip(app, sound, settings, key, () -> {
+            library.rememberPlayback(sound);
+            if (onStarted != null) onStarted.run();
+        }, null);
     }
 
     static void resetPointSequence(int number) {

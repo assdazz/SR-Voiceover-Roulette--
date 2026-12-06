@@ -2,6 +2,8 @@ package com.srvr.mobile;
 
 import android.app.AlertDialog;
 import android.content.Context;
+import android.content.res.ColorStateList;
+import android.graphics.drawable.RippleDrawable;
 import android.os.Build;
 import android.text.Editable;
 import android.text.InputType;
@@ -70,7 +72,8 @@ final class SoundSettingsPanel extends LinearLayout {
         this.actions = actions;
         setOrientation(VERTICAL);
         setPadding(dp(12), dp(12), dp(12), dp(12));
-        setBackground(Ui.shape(context, Ui.CARD, 18, Ui.LINE));
+        setBackground(Ui.shape(context, Ui.CARD, 5, 0));
+        setClipToOutline(true);
 
         if (sectionTitle != null) {
             TextView sectionHeading = Ui.text(context, sectionTitle, 13, Ui.SECONDARY, true);
@@ -82,7 +85,7 @@ final class SoundSettingsPanel extends LinearLayout {
         heading.setMaxLines(2);
         heading.setEllipsize(TextUtils.TruncateAt.END);
         header.addView(heading, new LayoutParams(0, Ui.WRAP, 1));
-        Button preview = Ui.button(context, "试听", false);
+        Button preview = panelButton("试听");
         preview.setContentDescription("试听 " + title);
         if (actions != null) preview.setOnClickListener(view -> actions.preview().run());
         header.addView(preview);
@@ -94,11 +97,11 @@ final class SoundSettingsPanel extends LinearLayout {
             saveVariation();
             refreshModes();
         });
-        Ui.below(this, pitchPicker, 4);
+        Ui.below(this, pitchPicker, 6);
         pitchAmount = Ui.row(context);
         pitchLabel = Ui.text(context, "", 14, Ui.SECONDARY, false);
         pitchAmount.addView(pitchLabel, new LayoutParams(0, Ui.WRAP, 1));
-        pitchValue = Ui.button(context, "", false);
+        pitchValue = panelButton("");
         pitchValue.setOnClickListener(view -> editPitch());
         pitchAmount.addView(pitchValue);
         Ui.below(this, pitchAmount, 4);
@@ -108,7 +111,7 @@ final class SoundSettingsPanel extends LinearLayout {
             saveVariation();
             refreshModes();
         });
-        Ui.below(this, speedPicker, 8);
+        Ui.below(this, speedPicker, 6);
         speedAmount = speedInput();
         Ui.below(this, speedAmount, 4);
         sequenceHint = Ui.text(context, "", 12, Ui.SECONDARY, false);
@@ -122,10 +125,10 @@ final class SoundSettingsPanel extends LinearLayout {
         });
         triggerHint = Ui.text(context, "", 12, Ui.SECONDARY, false);
         if (showTrigger) {
-            Ui.below(this, triggerPicker, 8);
+            Ui.below(this, triggerPicker, 6);
             Ui.below(this, triggerHint, 4);
             Switch interrupt = new Switch(context);
-            interrupt.setText("打断（断续播放时打断上一次的播放）");
+            interrupt.setText("打断（连续播放时打断上一次的播放）");
             interrupt.setTextColor(Ui.TEXT);
             interrupt.setTextSize(14);
             interrupt.setMinHeight(dp(48));
@@ -169,7 +172,7 @@ final class SoundSettingsPanel extends LinearLayout {
         sliderLayout.rightMargin = dp(8);
         row.addView(slider, sliderLayout);
 
-        Button value = Ui.button(context, "", false);
+        Button value = panelButton("");
         showVolume(value);
         slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
@@ -201,9 +204,18 @@ final class SoundSettingsPanel extends LinearLayout {
         value.setContentDescription("修改音量，当前 " + settings.volume + "%");
     }
 
+    private Button panelButton(String label) {
+        Button button = Ui.button(getContext(), label, false);
+        button.setBackground(new RippleDrawable(ColorStateList.valueOf(0x308de4a8),
+                Ui.shape(getContext(), Ui.CONTROL, 5, 0), null));
+        return button;
+    }
+
     private Button choiceButton(String label, String[] choices, IntSupplier selected,
             IntConsumer choose) {
         Button button = Ui.menuButton(getContext(), "");
+        button.setBackground(new RippleDrawable(ColorStateList.valueOf(0x308de4a8),
+                Ui.shape(getContext(), Ui.CONTROL, 5, 0), null));
         button.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         button.setOnClickListener(view -> new AlertDialog.Builder(getContext()).setTitle(label)
                 .setSingleChoiceItems(choices, selected.getAsInt(), (dialog, index) -> {
